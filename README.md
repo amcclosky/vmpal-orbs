@@ -109,11 +109,20 @@ launchd/install.sh                   # both agents; re-run after changing a plis
 
 | Task | Command |
 |---|---|
-| Status | `launchctl print gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (or `.netproxy`) |
+| Health | `provider/status.sh` (below) |
+| Agent detail | `launchctl print gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (or `.netproxy`) |
 | Restart | `launchctl kickstart -k gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` |
 | Stop | `launchctl bootout gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` |
 | Logs | `~/Library/Logs/vmpal-orbs/provider.log`, `~/Library/Logs/vmpal-orbs/netproxy.log`; each job moves one past 10 MB (`LOG_MAX_MB`) to `<log>.1` |
 | VMs | `/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli list` |
+
+`provider/status.sh` shows this Mac's health in about a second, and only reads. It covers both
+agents and netproxy's socket, the CPUs and memory running VMs use against `MAX_ORB_CPUS` and
+`MAX_ORB_MEMORY_GB`, free disk against `MIN_FREE_DISK_GB`, running and suspended orbs, project
+snapshots, and the latest warnings and errors in both logs. `--check-upstream` also runs
+`golden/fetch-upstream.py --check`, which says whether Amp changed its orb runtime since the golden's
+fetch. A line marked PROBLEM needs a look, and the script then exits 1. It reads the limits from the
+environment, like `dispatch.sh`, so pass the provider's values if you changed them.
 
 Run one provider only: two on the same token each start their own orbs. The provider updates amp and
 restarts itself. Restarting netproxy cuts every orb's connections for a few seconds; the orbs
