@@ -17,16 +17,17 @@ VM=vmpal-verify-orb
 SNAP_ID=vmpal-verify-snap
 SNAP=orb-snap-$SNAP_ID
 VMDIR="$HOME/Library/Application Support/VMPal/Virtual Machines"
+LINEAGE="${VMPAL_ORBS_CONF:-$HOME/.config/vmpal-orbs}/lineage"
 TMP=$(mktemp -d)
 CASES=(fresh_spawn suspend_resume idempotent damaged_session lost_network suspend_fails
-       gpu_suspend snapshot_pause snapshot_spawn missing_golden clone_fails unknown_type no_room
+       gpu_suspend snapshot_pause snapshot_spawn stale_snapshot missing_golden clone_fails unknown_type no_room
        delete)
 passed=0; failed=()
 
 vmpal() { "$REAL_VMPAL" --cli "$@"; }
 state() { vmpal info "$1" --json 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])' 2>/dev/null || echo absent; }
 in_vm() { vmpal exec "$VM" --admin --timeout 1m -- /bin/bash -c "$1" 2>/dev/null; }
-remove() { [ "$(state "$1")" = absent ] || vmpal delete "$1" --force --permanently >/dev/null; }
+remove() { [ "$(state "$1")" = absent ] || vmpal delete "$1" --force --permanently >/dev/null; rm -f "$LINEAGE/$1"; }
 cleanup() { remove "$VM"; remove "$SNAP"; rm -rf "$TMP"; }
 trap cleanup EXIT
 
@@ -163,6 +164,19 @@ snapshot_spawn() {
   dispatch spawn ORB_SNAPSHOT_ID=vmpal-verify-missing
   check "spawn with a snapshot this Mac lacks falls back to the golden" exits 0
   check "and says so" logs "isn't on this Mac"
+}
+
+# A golden rebuilt or replaced since the snapshot was saved: the snapshot is deleted, not used.
+stale_snapshot() {
+  [ "$(state "$SNAP")" = stopped ] || snapshot_pause
+  printf 'orb-golden-old@1\n' >"$LINEAGE/$SNAP"
+  remove "$VM"
+  dispatch spawn ORB_SNAPSHOT_ID="$SNAP_ID"
+  check "spawn with a snapshot of an older golden succeeds" exits 0
+  check "it says the snapshot is invalid" logs "project snapshot $SNAP is invalid"
+  check "it started from the golden" logs "creating from golden"
+  check "the stale snapshot is gone" [ "$(state "$SNAP")" = absent ]
+  check "the orb records the current golden" grep -q "^$GOLDEN@" "$LINEAGE/$VM"
 }
 
 missing_golden() {

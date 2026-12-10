@@ -33,7 +33,7 @@ CONF_DIR=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
 LOCK_DIR="$CONF_DIR/locks"
 SNAP_PREFIX=orb-snap-
 KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-20}
-DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-20261210}
+DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-20261210b}
 ORB_TYPES=${ORB_TYPES:-"$HERE/orb-types"}
 DEFAULT_TYPE=medium
 # What every running VM on this Mac together may use (12 CPUs, 32 GB): 8 GB stays with macOS.
@@ -119,6 +119,19 @@ golden_for_image() {
   if [ -n "$img" ] && [ -f "$f" ]; then g=$(awk -v i="$img" '$1==i {print $2; exit}' "$f"); fi
   echo "${g:-$DEFAULT_GOLDEN}"
 }
+
+# Which golden a VM came from: "$LINEAGE_DIR/<vm>" holds the golden's identity, its name and its
+# disk's modification time, so a golden rebuilt in place counts as new too. Orbs cloned from a golden
+# get it, snapshots inherit it from their orb, and a snapshot whose golden isn't the current one is
+# stale: the guest it holds (network, Amp's pieces) is the old golden's.
+LINEAGE_DIR="$CONF_DIR/lineage"
+mkdir -p "$LINEAGE_DIR"
+golden_identity() {  # <golden vm>
+  local path; path=$(vmpal info "$1" --json | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')
+  echo "$1@$(stat -f %m "$path/disk.asif")"
+}
+lineage() { cat "$LINEAGE_DIR/$1" 2>/dev/null || echo unknown; }
+set_lineage() { printf '%s\n' "$2" >"$LINEAGE_DIR/$1"; }  # <vm> <golden identity>
 
 # VM state, or "absent".
 vm_state() {
@@ -215,6 +228,7 @@ for _, name in vms[:-keep] if len(vms) > keep else []:
     print(name)' "$SNAP_PREFIX" "$KEEP_SNAPSHOTS" | while read -r old; do
     log "pruning old snapshot VM $old"
     vmpal delete "$old" --force --permanently >/dev/null || true
+    rm -f "$LINEAGE_DIR/$old"
   done
 }
 
@@ -236,16 +250,22 @@ do_spawn() {
     absent)
       local base="" snap="${SNAP_PREFIX}${ORB_SNAPSHOT_ID:-}"
       base=$(golden_for_image "${ORB_IMAGE:-}")
+      # The golden's identity; empty when it's missing, which fails below without touching snapshots.
+      local current="" lineage_new
+      [ "$(vm_state "$base")" = absent ] || current=$(golden_identity "$base")
+      if [ -n "${ORB_SNAPSHOT_ID:-}" ] && [ -n "$current" ] && [ "$(vm_state "$snap")" != absent ] &&
+         [ "$(lineage "$snap")" != "$current" ]; then
+        # A snapshot of an older golden (or one made before lineage was kept, such as before netproxy).
+        # Spawn output shows in the thread's setup log, so the thread sees this line too.
+        log "project snapshot $snap is invalid: it was made from golden $(lineage "$snap"), and this Mac's golden is now $current. Deleting it; this orb starts from the golden, Amp runs .agents/setup again and saves a new snapshot."
+        vmpal delete "$snap" --force --permanently >/dev/null 2>&1 || true
+        rm -f "$LINEAGE_DIR/$snap"
+      fi
       if [ -n "${ORB_SNAPSHOT_ID:-}" ] && [ "$(vm_state "$snap")" != absent ]; then
-        if on_netproxy "$snap" || ! on_netproxy "$base"; then
-          base=$snap; log "creating from project snapshot $snap"
-        else
-          # Made from a golden before netproxy: it would reach this Mac and the LAN. Amp may still
-          # treat the orb as restored and skip .agents/setup; deleting the snapshot in Amp
-          # (amp projects snapshots delete) makes the next thread run setup and save a new one.
-          log "project snapshot $snap predates netproxy; creating from golden $base instead. Delete the project's snapshot in Amp so .agents/setup runs again."
-        fi
+        lineage_new=$(lineage "$snap")
+        base=$snap; log "creating from project snapshot $snap"
       else
+        lineage_new=$current
         [ -n "${ORB_SNAPSHOT_ID:-}" ] && log "project snapshot $snap isn't on this Mac; Amp runs .agents/setup again"
         log "creating from golden $base (image ${ORB_IMAGE:-default})"
       fi
@@ -257,6 +277,7 @@ do_spawn() {
       local err
       err=$(vmpal clone "$base" --name "$ORB_ID" 2>&1 >/dev/null) ||
         fail "VMPal couldn't clone $base: $(printf '%s' "$err" | oneline). Check this Mac's free disk space (df -h ~); Amp retries the spawn."
+      set_lineage "$ORB_ID" "$lineage_new"
       set -- $spec
       log "orb type $type: $1 CPUs, $2 GB"
       if ! err=$(vmpal set "$ORB_ID" --cpus "$1" --memory "$2" 2>&1 >/dev/null); then
@@ -294,7 +315,8 @@ do_pause() {
       shut_down "$ORB_ID"
       err=$(vmpal clone "$ORB_ID" --name "$snap" 2>&1 >/dev/null) ||
         fail "VMPal couldn't clone the orb as project snapshot $snap: $(printf '%s' "$err" | oneline). The orb is shut down with its disk kept. Check this Mac's free disk space (df -h ~); Amp retries the pause."
-      log "saved project snapshot $snap"
+      set_lineage "$snap" "$(lineage "$ORB_ID")"
+      log "saved project snapshot $snap (golden $(lineage "$snap"))"
       prune_snapshots
       return 0
     fi
@@ -325,10 +347,11 @@ do_pause() {
 
 do_delete() {
   local err
-  if [ "$(settled_state "$ORB_ID")" = absent ]; then log "already gone"; return 0; fi
+  if [ "$(settled_state "$ORB_ID")" = absent ]; then rm -f "$LINEAGE_DIR/$ORB_ID"; log "already gone"; return 0; fi
   err=$(vmpal delete "$ORB_ID" --force --permanently 2>&1 >/dev/null) ||
     [ "$(vm_state "$ORB_ID")" = absent ] ||
     fail "VMPal couldn't delete $ORB_ID: $(printf '%s' "$err" | oneline). Delete it in VMPal, or: vmpal delete $ORB_ID --force --permanently."
+  rm -f "$LINEAGE_DIR/$ORB_ID"
   log "deleted"
 }
 

@@ -43,6 +43,7 @@ memory kept across pause and resume.
 | `vmpal suspend` fails (e.g. a full disk) | Shuts the orb down instead, disk kept, and says so |
 | VMPal shuts an orb down instead of suspending it (GPU on) | Says the memory was lost, not "memory kept" |
 | A project snapshot isn't on this Mac | Starts from the golden; Amp runs `.agents/setup` |
+| A project snapshot was made from another golden, or the golden was rebuilt since (`~/.config/vmpal-orbs/lineage/` records each orb's and snapshot's golden and its disk's time) | Deletes the snapshot and says so in the thread's setup log; starts from the golden, Amp runs `.agents/setup` and saves a new snapshot |
 | The golden is missing or not shut down; a clone, seal or delete fails; netproxy is down; the bootstrap doesn't start | Fails the job with `error: <what went wrong>. <what to do>`, leaving no half-made orb |
 
 `provider/verify-lifecycle.sh` checks the normal lifecycle and these failures, on VMs of its own
