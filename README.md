@@ -73,11 +73,12 @@ Any other type fails with the list of types this Mac runs. Amp's a1.xxlarge and 
 
 Disk is 64 GB per orb (the guest sees 57.6 GB), where Amp-hosted orbs have 60 GB.
 
-Nothing deletes orbs on its own: Amp sends `delete` when a thread is deleted, never when it's
-archived. Every orb keeps its disk until then, and a suspended one also keeps its memory on disk
-(`state.vzvmsave`, up to its memory size). Turn on **Idle Orb Cleanup** in Amp's **Settings → Orbs**
-to have Amp delete orbs idle for 3 to 30 days. The provider keeps `MIN_FREE_DISK_GB` (default 20)
-free: below it no new orb starts, and a pause shuts the orb down instead of saving its memory.
+Amp sends `delete` when a thread is deleted, never when it's archived. **Idle Orb Cleanup** is on for
+vmpal-mini (Amp's **Settings → Orbs**, Edit), so Amp also deletes an orb once its thread, archived or
+not, has been idle for the days set there. Until then every orb keeps its disk, and a suspended one
+also keeps its memory on disk (`state.vzvmsave`, up to its memory size). The provider keeps
+`MIN_FREE_DISK_GB` (default 20) free: below it no new orb starts, and a pause shuts the orb down
+instead of saving its memory.
 
 This Mac has 12 CPUs and 32 GB. Every start, fresh or resumed, counts what all running VMs use (orbs,
 golden builds, the user's own VMs) and fails with a clear message when the total would pass **12 CPUs

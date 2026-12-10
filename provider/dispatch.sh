@@ -88,7 +88,7 @@ free_disk_gb() { df -Pk "$HOME" | awk 'NR==2 {print int($4 / 1048576)}'; }
 need_disk_for_new_orb() {
   local free; free=$(free_disk_gb)
   [ "$free" -ge "$MIN_FREE_DISK_GB" ] && return 0
-  log "this Mac's disk is nearly full: $free GB free, under the $MIN_FREE_DISK_GB GB it keeps, so no new orb starts. Delete orbs of threads you're done with (in Amp, or turn on Idle Orb Cleanup in Settings → Orbs), or old orb-snap-* VMs in VMPal."
+  log "this Mac's disk is nearly full: $free GB free, under the $MIN_FREE_DISK_GB GB it keeps, so no new orb starts. Delete orbs of threads you're done with (in Amp, or fewer days for Idle Orb Cleanup in Settings → Orbs), or old orb-snap-* VMs in VMPal."
   exit 3
 }
 
