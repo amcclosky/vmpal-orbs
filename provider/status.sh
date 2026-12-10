@@ -3,9 +3,10 @@
 #
 #   provider/status.sh [--check-upstream]
 #
-# Shows the provider and netproxy launchd agents, netproxy's socket, what running VMs use against
-# MAX_ORB_CPUS and MAX_ORB_MEMORY_GB, free disk against MIN_FREE_DISK_GB, how many orbs are running
-# or suspended, how many project snapshots there are, and the latest errors in the two logs.
+# Shows each provider's launchd agent (provider/providers.sh) and netproxy's, netproxy's socket, what
+# running VMs use against MAX_ORB_CPUS and MAX_ORB_MEMORY_GB, free disk against MIN_FREE_DISK_GB, how
+# many orbs are running or suspended, how many project snapshots there are, and the latest errors in
+# each provider's log and netproxy's.
 # --check-upstream also runs golden/fetch-upstream.py --check: has Amp changed its orb runtime since
 # the golden was built?
 #
@@ -22,6 +23,8 @@ LOG_DIR=${VMPAL_ORBS_LOGS:-"$HOME/Library/Logs/vmpal-orbs"}
 NETPROXY_SOCKET=${NETPROXY_SOCKET:-"$HOME/.local/state/vmpal-orbs/net.sock"}
 SNAP_PREFIX=orb-snap-
 ERROR_LINES=${ERROR_LINES:-5}
+. "$repo/provider/providers.sh"
+providers=$(provider_names)
 
 check_upstream=
 case "${1:-}" in
@@ -36,10 +39,15 @@ bad() { printf '  PROBLEM  %s\n' "$*"; problems=$((problems + 1)); }
 
 echo "launchd"
 netproxy_pid=
-for agent in provider netproxy; do
-  label=com.amcclosky.vmpal-orbs.$agent
+[ -n "$providers" ] || bad "no provider token in $PROVIDERS_CONF (provider-token or providers/<name>.token)"
+for agent in $providers netproxy; do
+  if [ "$agent" = netproxy ]; then
+    label=com.amcclosky.vmpal-orbs.netproxy; install=netproxy
+  else
+    label=$(provider_label "$agent"); install=provider:$agent
+  fi
   if ! info=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null); then
-    bad "$agent: not loaded. Install it: launchd/install.sh"
+    bad "$agent: not loaded. Install it: launchd/install.sh $install"
     continue
   fi
   state=$(awk '/^\tstate = / {print $3; exit}' <<<"$info")
@@ -104,22 +112,22 @@ fi
 
 echo
 echo "recent errors (newest last)"
-# provider.log: amp's warn and error lines, and dispatch.sh's "error:" lines.
+# A provider's log: amp's warn and error lines, and dispatch.sh's "error:" lines.
 # netproxy.log: lines that aren't an orb's (a crash or restart, such as a failed accept), and an
 # orb's network that couldn't be made. "refused" lines are netproxy doing its job.
-for log in provider netproxy; do
-  f="$LOG_DIR/$log.log"
+for log in $(for p in $providers; do provider_log "$p"; done) netproxy.log; do
+  f="$LOG_DIR/$log"
   if [ ! -f "$f" ]; then
-    echo "  $log.log: missing"
+    echo "  $log: missing"
     continue
   fi
-  if [ "$log" = provider ]; then
-    lines=$(grep -E '^[0-9TZ:.-]+ (warn|error) |\] error: ' "$f")
-  else
+  if [ "$log" = netproxy.log ]; then
     lines=$(awk '$3 !~ /#[0-9]+:$/ && $3 != "listening" || /: can.t make its /' "$f")
+  else
+    lines=$(grep -E '^[0-9TZ:.-]+ (warn|error) |\] error: ' "$f")
   fi
   n=$(grep -c . <<<"$lines")
-  echo "  $log.log: $n in $(grep -c . "$f") lines"
+  echo "  $log: $n in $(grep -c . "$f") lines"
   [ "$n" -gt 0 ] && tail -n "$ERROR_LINES" <<<"$lines" | cut -c1-200 | sed 's/^/    /'
 done
 

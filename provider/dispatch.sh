@@ -42,7 +42,8 @@ MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
 # Free disk this Mac keeps for macOS and the running orbs' growth: no new orb below it, and no suspend
 # whose saved memory would take the disk below it.
 MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-20}
-# provider.log and netproxy.log (launchd/*.plist) are kept under this size, plus one older copy.
+# Every provider's log (provider.log, provider.<name>.log) and netproxy.log (launchd/*.plist) are
+# kept under this size, plus one older copy.
 LOG_DIR=${VMPAL_ORBS_LOGS:-"$HOME/Library/Logs/vmpal-orbs"}
 LOG_MAX_MB=${LOG_MAX_MB:-10}
 mkdir -p "$LOCK_DIR"
@@ -101,12 +102,12 @@ disk_for_suspend() {  # <vm>
   return 1
 }
 
-# Keep provider.log and netproxy.log under LOG_MAX_MB: copy a bigger one to <log>.1 and empty it.
+# Keep the providers' logs and netproxy.log under LOG_MAX_MB: copy a bigger one to <log>.1 and empty it.
 # Nothing rotates ~/Library/Logs, and launchd's writers append, so they carry on from the start of
 # the emptied file. Lines written between the copy and the emptying are lost. One job at a time.
 rotate_logs() {
   /usr/bin/lockf -t 0 "$LOCK_DIR/.logs.lock" /bin/bash -c '
-    for f in "$1/provider.log" "$1/netproxy.log"; do
+    for f in "$1"/provider*.log "$1/netproxy.log"; do
       [ -n "$(find "$f" -size +"$2"M 2>/dev/null)" ] && cp "$f" "$f.1" && : >"$f"
     done
     true' _ "$LOG_DIR" "$LOG_MAX_MB" 2>/dev/null || true

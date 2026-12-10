@@ -279,15 +279,19 @@ disk_full() {
 }
 
 # A log past LOG_MAX_MB, held open for appending as launchd holds it: kept as <log>.1, and the
-# writer carries on from the start of the emptied log.
+# writer carries on from the start of the emptied log. Every provider's log, not only vmpal-mini's;
+# a small one is left alone.
 log_rotation() {
-  local f="$TMP/logs/provider.log"
-  mkdir -p "$TMP/logs"; rm -f "$f" "$f.1"
-  exec 7>>"$f"; head -c 2000000 /dev/zero >&7
+  local f="$TMP/logs/provider.log" g="$TMP/logs/provider.other.log" small="$TMP/logs/netproxy.log"
+  mkdir -p "$TMP/logs"; rm -f "$TMP"/logs/*
+  exec 7>>"$f" 8>>"$g"; head -c 2000000 /dev/zero >&7; head -c 2000000 /dev/zero >&8; echo small >"$small"
   dispatch delete LOG_MAX_MB=1
-  echo after >&7; exec 7>&-
+  echo after >&7; echo after >&8; exec 7>&- 8>&-
   check "the big log is kept as provider.log.1" [ "$(stat -f %z "$f.1")" -ge 2000000 ]
   check "the writer carries on at the start of provider.log" [ "$(cat "$f")" = after ]
+  check "another provider's big log is kept as provider.other.log.1" [ "$(stat -f %z "$g.1")" -ge 2000000 ]
+  check "its writer carries on at the start of it" [ "$(cat "$g")" = after ]
+  check "a small log is left alone" eval '[ "$(cat "$small")" = small ] && [ ! -e "$small.1" ]'
 }
 
 # A seal that fails saves no snapshot: an unsealed one would carry the thread's token.

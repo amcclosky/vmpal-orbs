@@ -4,10 +4,11 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.amcclosky.vmpal-orbs.provider</string>
+	<string>@LABEL@</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>@REPO@/provider/run.sh</string>
+@NAME_ARG@
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -18,8 +19,8 @@
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<key>StandardOutPath</key>
-	<string>@HOME@/Library/Logs/vmpal-orbs/provider.log</string>
+	<string>@HOME@/Library/Logs/vmpal-orbs/@LOG@</string>
 	<key>StandardErrorPath</key>
-	<string>@HOME@/Library/Logs/vmpal-orbs/provider.log</string>
+	<string>@HOME@/Library/Logs/vmpal-orbs/@LOG@</string>
 </dict>
 </plist>

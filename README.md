@@ -11,12 +11,12 @@ memory kept across pause and resume.
 
 | Piece | Runs on | What it does |
 |---|---|---|
-| `provider/run.sh` | Mac, launchd agent `com.amcclosky.vmpal-orbs.provider` | Runs `amp orb provider provider/dispatch.sh` with the provider token |
+| `provider/run.sh` | Mac, one launchd agent per provider token ([below](#several-providers-on-this-mac)) | Runs `amp orb provider provider/dispatch.sh` with that provider's token |
 | `provider/dispatch.sh` | Mac, once per job | Spawns, pauses and deletes orb VMs (below) |
 | `provider/orb-types` | (data) | Amp's orb sizes as CPUs and memory |
 | `netproxy/` | Mac, launchd agent `com.amcclosky.vmpal-orbs.netproxy` | The orbs' only network: a gVisor stack per orb that forwards only to public internet addresses ([docs/network.md](docs/network.md)) |
 | `golden/` | Mac, builds a VM | Builds the golden VM from Debian 13 and Amp's image, guest network included ([docs/golden.md](docs/golden.md)) |
-| `launchd/` | Mac | The two agents' plists and `install.sh` |
+| `launchd/` | Mac | The agents' plists and `install.sh` |
 | `tools/orb-inventory.sh` | in an orb | Prints a comparable inventory of an orb ([docs/hosted-comparison.md](docs/hosted-comparison.md)) |
 | `orb-lifecycle-test/` | (separate repo) | A test project with `.agents/setup`, a service and a portal |
 
@@ -100,7 +100,7 @@ brew install go                      # netproxy's build
 netproxy/build.sh                    # vmpal-netproxy (Mac) and gvforwarder (guest), tests first
 golden/build.sh orb-golden-<date> --create   # about 15 minutes; see docs/golden.md
 # the provider token from Amp's Settings → Orbs, in ~/.config/vmpal-orbs/provider-token (mode 600)
-launchd/install.sh                   # both agents; re-run after changing a plist or the netproxy build
+launchd/install.sh                   # netproxy and every provider; re-run after changing a plist or the netproxy build
 ```
 
 `provider/run.sh` sets `DEFAULT_GOLDEN`. Test a new golden on real threads before pointing it there
@@ -111,25 +111,53 @@ launchd/install.sh                   # both agents; re-run after changing a plis
 | Task | Command |
 |---|---|
 | Health | `provider/status.sh` (below) |
-| Agent detail | `launchctl print gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (or `.netproxy`) |
-| Restart | `launchctl kickstart -k gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` |
-| Stop | `launchctl bootout gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` |
-| Logs | `~/Library/Logs/vmpal-orbs/provider.log`, `~/Library/Logs/vmpal-orbs/netproxy.log`; each job moves one past 10 MB (`LOG_MAX_MB`) to `<log>.1` |
+| Agent detail | `launchctl print gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (`.provider.<name>` for another provider, `.netproxy`) |
+| Restart | `launchctl kickstart -k gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (likewise) |
+| Stop | `launchctl bootout gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (likewise) |
+| Logs | `~/Library/Logs/vmpal-orbs/provider.log` (`provider.<name>.log` for another provider), `~/Library/Logs/vmpal-orbs/netproxy.log`; each job moves one past 10 MB (`LOG_MAX_MB`) to `<log>.1` |
 | VMs | `/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli list` |
 
-`provider/status.sh` shows this Mac's health in about a second, and only reads. It covers both
-agents and netproxy's socket, the CPUs and memory running VMs use against `MAX_ORB_CPUS` and
+`provider/status.sh` shows this Mac's health in about a second, and only reads. It covers every
+provider's agent, netproxy's agent and socket, the CPUs and memory running VMs use against `MAX_ORB_CPUS` and
 `MAX_ORB_MEMORY_GB`, free disk against `MIN_FREE_DISK_GB`, running and suspended orbs, project
-snapshots, and the latest warnings and errors in both logs. `--check-upstream` also runs
+snapshots, and the latest warnings and errors in every provider's log and netproxy's. `--check-upstream` also runs
 `golden/fetch-upstream.py --check`, which says whether Amp changed its orb runtime since the golden's
 fetch. A line marked PROBLEM needs a look, and the script then exits 1. It reads the limits from the
 environment, like `dispatch.sh`, so pass the provider's values if you changed them.
 
-Run one provider only: two on the same token each start their own orbs. The provider updates amp and
-restarts itself. Restarting netproxy cuts every orb's connections for a few seconds; the orbs
+Run one `amp orb provider` per token: two on the same token each start their own orbs. Each provider
+updates amp and restarts itself. Restarting netproxy cuts every orb's connections for a few seconds; the orbs
 reconnect on their own, except those cloned before `orb-golden-20261210b` ([docs/network.md](docs/network.md#operate)).
 
-Never print `~/.config/vmpal-orbs/provider-token`.
+Never print a provider token (`~/.config/vmpal-orbs/provider-token`, `providers/*.token`).
+
+## Several providers on this Mac
+
+This Mac serves several Amp orb providers at once, such as the personal vmpal-mini and one for
+another account or workspace: one `amp orb provider` per provider token, each its own launchd agent
+and log (`provider/providers.sh`). vmpal-mini keeps the paths it had before there were others.
+
+| Provider | Token (mode 600) | launchd agent | Log |
+|---|---|---|---|
+| vmpal-mini | `~/.config/vmpal-orbs/provider-token` | `com.amcclosky.vmpal-orbs.provider` | `provider.log` |
+| `<name>` | `~/.config/vmpal-orbs/providers/<name>.token` | `com.amcclosky.vmpal-orbs.provider.<name>` | `provider.<name>.log` |
+
+They share everything else, because it belongs to this Mac: `dispatch.sh`, the golden, the CPU and
+memory limits (every running VM counts, whichever provider started it), the disk guard, netproxy,
+and the 20 most recently used project snapshots. Orbs are named after their thread and snapshots
+after Amp's snapshot ID, which holds the project's ID, so two providers' orbs never share a name, a
+lock or a lineage file, and a thread starts only from a snapshot of its own project.
+
+To add one, named `<name>` here:
+
+1. Create the provider in Amp as the account it serves: **Add Provider** in that account's personal
+   **Settings → Orbs**, or **Add Orb Provider** in a workspace's (a workspace admin), and save the
+   `aop_live_…` token, shown once, in `~/.config/vmpal-orbs/providers/<name>.token`, mode 600.
+2. `launchd/install.sh provider:<name>` starts its agent and leaves the others running.
+3. Add the orb types small, medium and large in its **Edit** dialog, as for vmpal-mini.
+
+To remove one: `launchctl bootout gui/$(id -u)/com.amcclosky.vmpal-orbs.provider.<name>`, then
+delete its plist in `~/Library/LaunchAgents` and its token.
 
 ## Known gaps
 
