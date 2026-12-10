@@ -14,6 +14,8 @@ Decisions that shaped vmpal-mini, newest first. Git history has the removed scri
   two older bugs, both fixed in the recipe: Docker containers on the default bridge had no network
   (VMPal Tools' networkd file ran DHCP on Docker's veths), and `python3 -m venv` found no standard
   library.
+- **`orb-golden-20261210b`** fixes the network after a resume or a netproxy restart: gvforwarder's
+  redial made a new tap0 with a random MAC address, which netproxy drops. `10-tap0.link` pins it.
 - **Orb types** follow Amp's a1 sizes, with a capacity limit for this Mac (README).
 - **Repo restructured**: `golden-b/` became `golden/`, the scripts moved into `provider/`, and the
   launchd plists are in the repo. HANDOFF.md, PROPOSAL.md and FINDINGS.md became the README and

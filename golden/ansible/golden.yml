@@ -510,6 +510,7 @@
             mode: "0644"
           loop:
             - { src: gvforwarder.service, dest: /etc/systemd/system/gvforwarder.service }
+            - { src: 10-tap0.link, dest: /etc/systemd/network/10-tap0.link }
             - { src: 10-tap0.network, dest: /etc/systemd/network/10-tap0.network }
             - { src: 10-containers.network, dest: /etc/systemd/network/10-containers.network }
             - { src: wait-online-tap0.conf, dest: /etc/systemd/system/systemd-networkd-wait-online.service.d/tap0.conf }

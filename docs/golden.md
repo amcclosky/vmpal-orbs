@@ -5,8 +5,9 @@
 registry, layer by layer, without Docker. The build passes Amp's own smoke test, and a second run
 changes nothing.
 
-**Current build: `orb-golden-20261210`**, built from this recipe in 13 minutes with the network over
-vsock. Two orbs cloned from it ran at once (medium and small) and passed all 31 checks in
+**Current build: `orb-golden-20261210b`**, `orb-golden-20261210` with the recipe's tag `net` run again
+for `10-tap0.link`, so tap0 keeps its MAC address when gvforwarder redials. `orb-golden-20261210` was
+built from this recipe in 13 minutes with the network over vsock. Two orbs cloned from it ran at once (medium and small) and passed all 31 checks in
 `tools/orb-check.sh`, then two real threads ran a portal, an npm project, the Desktop with
 agent-browser, and Terminal's pieces. It is the provider's golden (`DEFAULT_GOLDEN` in
 `provider/run.sh`); `orb-golden-b-new` before it had no network isolation.

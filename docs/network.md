@@ -29,7 +29,9 @@ orb VM (network off)                        this Mac
 
 - **In the guest** (recipe tag `net`, `golden/ansible/files/net/`): `gvforwarder` from
   gvisor-tap-vsock v0.9.1 moves tap0's Ethernet frames to vsock port 1024 and redials every second if
-  the proxy restarts. systemd-networkd runs DHCP on tap0. A drop-in makes `systemd-networkd-wait-online`
+  the proxy restarts or the VM resumes. Its tap library deletes tap0 when the connection drops and each
+  redial makes a new one, which the kernel would give a random MAC address that netproxy drops;
+  `10-tap0.link` gives every new tap0 netproxy's `guestMAC`. systemd-networkd runs DHCP on tap0. A drop-in makes `systemd-networkd-wait-online`
   wait for tap0 only: VMPal leaves its own card with no carrier, and waiting for it stalled Amp's
   bootstrap for 2 minutes. `10-containers.network` leaves Docker's veths and bridges to Docker:
   VMPal Tools' `20-vmpal.network` matches every Ethernet link and ran DHCP on them, so containers on
@@ -86,7 +88,9 @@ An independent review found the last four problems; all are fixed.
 - `netproxy/build.sh` runs the filter's tests and builds both ends. After a rebuild, `launchd/install.sh
   netproxy` doesn't restart an unchanged plist: use `launchctl kickstart -k
   gui/$(id -u)/com.amcclosky.vmpal-orbs.netproxy`. Orbs lose their connections for a few seconds and
-  gvforwarder redials.
+  gvforwarder redials. Orbs cloned from a golden before `orb-golden-20261210b` lack `10-tap0.link` and
+  stay offline until `systemctl restart gvforwarder` (a spawn does it), so restart netproxy only while
+  none of them runs.
 - A VM made before the netproxy (VMPal's network on) still has VMPal's NAT. Move it with `vmpal set <vm>
   --network off --vsock-forward 1024:$HOME/.local/state/vmpal-orbs/net.sock:to-mac` and the guest files
   from tag `net`.

@@ -38,7 +38,7 @@ memory kept across pause and resume.
 | What happens | What the provider does |
 |---|---|
 | A suspended orb's saved session won't restore (damaged, or macOS updated since) | Discards it (`vmpal stop --force`) and boots the orb afresh from its disk; Amp runs `.agents/resume` |
-| A resumed orb has no network (a suspend drops gvforwarder's vsock link, and its redial makes a tap0 netproxy ignores) | Restarts gvforwarder in the orb |
+| A resumed orb has no network (orbs cloned before `orb-golden-20261210b`: a suspend drops gvforwarder's vsock link, and its redial makes a tap0 netproxy ignores) | Restarts gvforwarder in the orb |
 | A running orb can't run commands | Restarts it |
 | `vmpal suspend` fails (e.g. a full disk) | Shuts the orb down instead, disk kept, and says so |
 | VMPal shuts an orb down instead of suspending it (GPU on) | Says the memory was lost, not "memory kept" |
@@ -105,7 +105,7 @@ launchd/install.sh                   # both agents; re-run after changing a plis
 
 Run one provider only: two on the same token each start their own orbs. The provider updates amp and
 restarts itself. Restarting netproxy cuts every orb's connections for a few seconds; the orbs
-reconnect on their own.
+reconnect on their own, except those cloned before `orb-golden-20261210b` ([docs/network.md](docs/network.md#operate)).
 
 Never print `~/.config/vmpal-orbs/provider-token`.
 

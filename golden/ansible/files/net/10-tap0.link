@@ -1,0 +1,9 @@
+# tap0's MAC address, the one vmpal-netproxy accepts (guestMAC). gvforwarder's tap library clears
+# tap0's persist flag, so each redial (a suspend, a netproxy restart) deletes tap0 and makes a new
+# one, which the kernel would give a random MAC: netproxy drops its frames and the orb has no network.
+[Match]
+OriginalName=tap0
+
+[Link]
+MACAddressPolicy=none
+MACAddress=5a:94:ef:e4:0c:ee

@@ -152,12 +152,19 @@ shut_down() {
   fi
 }
 
-# The orb's network (docs/network.md). A suspend ends gvforwarder's vsock connection, and its redial
-# makes a new tap0 with a random MAC address, which netproxy drops: a resumed orb gets no address
-# until gvforwarder restarts and sets tap0 up again. With "restart", restart it whatever tap0 says.
+# The orb's network (docs/network.md). A suspend or a netproxy restart ends gvforwarder's vsock
+# connection, and its redial makes a new tap0, which the kernel gives a random MAC address that
+# netproxy drops. Goldens from orb-golden-20261210b pin it with 10-tap0.link; orbs from older goldens
+# and project snapshots get the file here, and until then a restart of gvforwarder brings tap0 back.
+# With "restart", restart it whatever tap0 says.
 ensure_network() {  # <vm> [restart]
   on_netproxy "$1" || return 0
   vmpal exec "$1" --admin --timeout 1m -- /bin/bash -c '
+    link=/etc/systemd/network/10-tap0.link
+    if [ ! -f "$link" ]; then
+      printf "[Match]\nOriginalName=tap0\n\n[Link]\nMACAddressPolicy=none\nMACAddress=5a:94:ef:e4:0c:ee\n" >"$link"
+      udevadm control --reload
+    fi
     has_addr() { for i in $(seq 40); do ip -4 -o addr show tap0 2>/dev/null | grep -q " inet " && return 0; sleep 0.25; done; return 1; }
     if [ "$1" != restart ] && has_addr; then exit 0; fi
     systemctl restart gvforwarder.service && has_addr' _ "${2:-}" >/dev/null 2>&1 && return 0
