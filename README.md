@@ -45,12 +45,15 @@ memory kept across pause and resume.
 | VMPal shuts an orb down instead of suspending it (GPU on) | Says the memory was lost, not "memory kept" |
 | A project snapshot isn't on this Mac | Starts from the golden; Amp runs `.agents/setup` |
 | A project snapshot was made from another golden, or the golden was rebuilt since (`~/.config/vmpal-orbs/lineage/` records each orb's and snapshot's golden and its disk's time) | Deletes the snapshot and says so in the thread's setup log; starts from the golden, Amp runs `.agents/setup` and saves a new snapshot |
-| The golden is missing or not shut down; a clone, seal or delete fails; netproxy is down; the bootstrap doesn't start | Fails the job with `error: <what went wrong>. <what to do>`, leaving no half-made orb |
+| The golden is missing or not shut down; a clone, seal or delete fails; netproxy is down; the bootstrap doesn't start | Fails the job with `error: <what went wrong>. <what to do>`, leaving no half-made orb: a new orb whose spawn fails after its clone (no room, no network, no bootstrap) is deleted |
+| A snapshot pause of a suspended orb, with no room on this Mac to boot it for sealing | Fails the pause with exit 3 and says why; the orb stays suspended, and Amp retries |
 
 `provider/verify-lifecycle.sh` checks the normal lifecycle and these failures, on VMs of its own
 (`vmpal-verify-*`, deleted at the end) in about 2 minutes: a damaged saved session, a lost network,
-a failed suspend, a GPU orb, a missing snapshot, a missing golden, a failed clone, a nearly full
-disk and log rotation. It never touches other VMs or the real logs. A failed seal, delete or bootstrap, a stuck running orb and netproxy being down
+a failed suspend, a GPU orb, a missing snapshot, a snapshot pause with no room, another job holding
+the snapshots lock, a missing golden, a failed clone, a spawn that fails after its clone, a nearly
+full disk and log rotation. It never touches other VMs or the real logs. A failed seal, delete or
+bootstrap, a stuck running orb and netproxy being down
 have their error paths but no case. Run it after changing `dispatch.sh` or the golden.
 
 Every job is idempotent and holds a per-orb lock, so Amp's retries are safe. Measured: a new orb

@@ -18,10 +18,11 @@ SNAP_ID=vmpal-verify-snap
 SNAP=orb-snap-$SNAP_ID
 VMDIR="$HOME/Library/Application Support/VMPal/Virtual Machines"
 LINEAGE="${VMPAL_ORBS_CONF:-$HOME/.config/vmpal-orbs}/lineage"
+SNAPSHOTS_LOCK="${VMPAL_ORBS_CONF:-$HOME/.config/vmpal-orbs}/locks/.snapshots.lock"
 TMP=$(mktemp -d)
 CASES=(fresh_spawn suspend_resume idempotent damaged_session lost_network suspend_fails
-       gpu_suspend snapshot_pause snapshot_spawn stale_snapshot missing_golden clone_fails unknown_type no_room
-       disk_full log_rotation delete)
+       gpu_suspend snapshot_no_room snapshot_pause snapshot_spawn snapshot_lock stale_snapshot missing_golden
+       clone_fails late_failure unknown_type no_room disk_full log_rotation delete)
 passed=0; failed=()
 
 vmpal() { "$REAL_VMPAL" --cli "$@"; }
@@ -153,6 +154,29 @@ snapshot_pause() {
 }
 is_snap() { [ "$(state "$SNAP")" = stopped ]; }
 
+# A snapshot pause boots a suspended orb to seal it; with no room for it, the pause fails and says why.
+snapshot_no_room() {
+  remove "$SNAP"
+  [ "$(state "$VM")" = suspended ] || { [ "$(state "$VM")" = running ] || fresh; dispatch pause; }
+  dispatch pause ORB_SNAPSHOT_ID="$SNAP_ID" MAX_ORB_CPUS=1
+  check "a snapshot pause with no room to boot the orb fails with exit 3" exits 3
+  check "it says why" logs "error: no project snapshot $SNAP was saved: the orb must run to be sealed for it, and this Mac has no room"
+  check "no snapshot was saved" [ "$(state "$SNAP")" = absent ]
+  check "the orb stays suspended" is suspended
+}
+
+# Another job holding the snapshots lock (a prune, say) makes a spawn from a snapshot wait for it.
+snapshot_lock() {
+  [ "$(state "$SNAP")" = stopped ] || snapshot_pause
+  remove "$VM"
+  /usr/bin/python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(8)' "$SNAPSHOTS_LOCK" &
+  sleep 1; local t=$(date +%s)
+  dispatch spawn ORB_SNAPSHOT_ID="$SNAP_ID"
+  check "spawn from the snapshot succeeds" exits 0
+  check "it waited for the snapshots lock" [ $(( $(date +%s) - t )) -ge 6 ]
+  wait
+}
+
 snapshot_spawn() {
   [ "$(state "$SNAP")" = stopped ] || snapshot_pause
   remove "$VM"
@@ -195,6 +219,15 @@ clone_fails() {
   check "no orb was left behind" is absent
 }
 
+# A spawn that fails after cloning (here: no command runs in the orb) deletes the new orb.
+late_failure() {
+  remove "$VM"
+  dispatch spawn FAIL_CMD=exec
+  check "spawn that fails after the clone fails" exits 1
+  check "it says it deletes the new orb" logs "leaves no VM behind"
+  check "no orb was left behind" is absent
+}
+
 unknown_type() {
   dispatch spawn ORB_TYPE=huge
   check "an unknown type fails with exit 3" exits 3
@@ -206,6 +239,7 @@ no_room() {
   dispatch spawn MAX_ORB_CPUS=1
   check "a spawn past this Mac's limit fails with exit 3" exits 3
   check "it says what to do" logs "Pause or delete an orb, or pick a smaller type."
+  check "no orb was left behind" is absent
 }
 
 # A nearly full disk, as a floor above this Mac's free space: no new orb, and a pause shuts the orb

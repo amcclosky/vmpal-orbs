@@ -49,7 +49,7 @@ mkdir -p "$LOCK_DIR"
 
 log() { printf '[vmpal-orbs %s %s] %s\n' "${ORB_OPERATION:-?}" "${ORB_ID:-?}" "$*" >&2; }
 fail() { log "error: $*"; exit 1; }
-vmpal() { "$VMPAL" --cli "$@"; }
+vmpal() { "$VMPAL" --cli "$@" 9>&-; }  # fd 9 is the snapshots lock (lock_snapshots); VMs don't hold it
 
 # "<cpus> <memory GB>" for an orb type, from $ORB_TYPES; fails for a type that isn't there.
 type_spec() {
@@ -248,6 +248,18 @@ seal_for_clone() {
   vmpal exec "$1" --admin --timeout 2m -- /usr/local/sbin/seal-identity >/dev/null
 }
 
+# Project snapshots are shared by every orb's jobs, which run at once under per-orb locks. Choosing a
+# snapshot and cloning from it (spawn), deleting a stale one (spawn), and cloning into one and pruning
+# (pause) take turns under snapshots.lock, so no job deletes a snapshot another is cloning or has just
+# made. macOS has no flock(1): python3 locks this shell's fd 9, and the lock lasts until the fd closes
+# (unlock_snapshots, or the job's exit). Each holder only clones and deletes, a few seconds.
+lock_snapshots() {
+  exec 9>"$LOCK_DIR/.snapshots.lock"
+  /usr/bin/python3 -c 'import fcntl, signal; signal.alarm(120); fcntl.flock(9, fcntl.LOCK_EX)' ||
+    fail "another job held the project snapshots lock for 2 minutes. Look for a stuck dispatch.sh (ps ax | grep dispatch.sh); Amp retries the job."
+}
+unlock_snapshots() { exec 9>&-; }
+
 prune_snapshots() {
   vmpal list --json | /usr/bin/python3 -c '
 import json, os, sys
@@ -291,6 +303,7 @@ do_spawn() {
       # The golden's identity; empty when it's missing, which fails below without touching snapshots.
       local current="" lineage_new
       [ "$(vm_state "$base")" = absent ] || current=$(golden_identity "$base")
+      [ -z "${ORB_SNAPSHOT_ID:-}" ] || lock_snapshots
       if [ -n "${ORB_SNAPSHOT_ID:-}" ] && [ -n "$current" ] && [ "$(vm_state "$snap")" != absent ] &&
          [ "$(lineage "$snap")" != "$current" ]; then
         # A snapshot of an older golden (or one made before lineage was kept, such as before netproxy).
@@ -315,11 +328,14 @@ do_spawn() {
       local err
       err=$(vmpal clone "$base" --name "$ORB_ID" 2>&1 >/dev/null) ||
         fail "VMPal couldn't clone $base: $(printf '%s' "$err" | oneline). Check this Mac's free disk space (df -h ~); Amp retries the spawn."
+      # Until its bootstrap starts, a spawn that fails (no room, no network, no bootstrap) deletes the
+      # orb it made: a retry makes it again in seconds, and no stopped or running VM is left behind.
+      trap 'rc=$?; if [ "$rc" != 0 ]; then log "deleting the new orb, so this failed spawn leaves no VM behind"; vmpal delete "$ORB_ID" --force --permanently >/dev/null 2>&1 || true; rm -f "$LINEAGE_DIR/$ORB_ID"; fi; exit "$rc"' EXIT
       set_lineage "$ORB_ID" "$lineage_new"
+      unlock_snapshots
       set -- $spec
       log "orb type $type: $1 CPUs, $2 GB"
       if ! err=$(vmpal set "$ORB_ID" --cpus "$1" --memory "$2" 2>&1 >/dev/null); then
-        vmpal delete "$ORB_ID" --force --permanently >/dev/null 2>&1 || true
         fail "VMPal couldn't size the orb as $type: $(printf '%s' "$err" | oneline). Check provider/orb-types against this Mac's limits (vmpal info $base)."
       fi
       start_orb "$ORB_ID" "$1" "$2" ;;
@@ -335,6 +351,7 @@ do_spawn() {
   vmpal exec "$ORB_ID" --admin --timeout 1m -- hostnamectl set-hostname "$ORB_ID" >/dev/null || true
   start_bootstrap "$ORB_ID" >/dev/null 2>&1 ||
     fail "Amp's bootstrap didn't start in the orb. Look in it: journalctl -u amp-headless-bootstrap (vmpal exec $ORB_ID --admin -- journalctl -u amp-headless-bootstrap -n 50); Amp retries the spawn."
+  trap - EXIT
   log "bootstrap started"
 }
 
@@ -342,15 +359,23 @@ do_pause() {
   local state; state=$(settled_state "$ORB_ID")
   [ "$state" = absent ] && { log "no such orb; nothing to pause"; return 0; }
   if [ -n "${ORB_SNAPSHOT_ID:-}" ]; then
-    local snap="${SNAP_PREFIX}${ORB_SNAPSHOT_ID}" err
+    local snap="${SNAP_PREFIX}${ORB_SNAPSHOT_ID}" err rc
     if [ "$(vm_state "$snap")" = absent ]; then
       # A clone needs a shut-down VM: the orb loses its memory this time (disk is kept).
-      # Seal it while running (a suspended or stopped orb's disk still holds its token).
-      # start_vm boots afresh from the disk when a saved session won't restore.
-      [ "$state" != running ] && start_vm "$ORB_ID"
+      # Seal it while running (a suspended or stopped orb's disk still holds its token), so a suspended
+      # or stopped orb starts first, counted against this Mac's limits like any start. start_vm boots
+      # afresh from the disk when a saved session won't restore.
+      if [ "$state" != running ]; then
+        start_orb "$ORB_ID" $(vm_size "$ORB_ID") || {
+          rc=$?
+          [ "$rc" != 3 ] || log "error: no project snapshot $snap was saved: the orb must run to be sealed for it, and this Mac has no room to boot it. The orb stays $state, memory and disk kept. Pause or delete another orb; Amp retries the pause."
+          exit "$rc"
+        }
+      fi
       seal_for_clone "$ORB_ID" ||
         fail "sealing the orb for project snapshot $snap failed, so no snapshot was saved (an unsealed one would carry this thread's token). Look in it: vmpal exec $ORB_ID --admin -- /usr/local/sbin/seal-identity; Amp retries the pause."
       shut_down "$ORB_ID"
+      lock_snapshots
       err=$(vmpal clone "$ORB_ID" --name "$snap" 2>&1 >/dev/null) ||
         fail "VMPal couldn't clone the orb as project snapshot $snap: $(printf '%s' "$err" | oneline). The orb is shut down with its disk kept. Check this Mac's free disk space (df -h ~); Amp retries the pause."
       set_lineage "$snap" "$(lineage "$ORB_ID")"
