@@ -20,6 +20,11 @@
 #   pause (snap)       -> stop bootstrap + scrub token, shut down, clone to orb-snap-<id>
 #   delete             -> vmpal delete --force --permanently
 #   bootstrap          -> the image's own amp-headless-bootstrap.service, fed by an env file
+#
+# Failures (provider/verify-lifecycle.sh tests each on VMs of its own): a saved session that won't
+# restore is discarded and the orb boots afresh from its disk; an orb whose network didn't come back
+# after a resume gets it back; a suspend that fails shuts the orb down instead. What the provider
+# can't fix fails the job with "error: <what went wrong>. <what to do>".
 set -euo pipefail
 
 VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"}
@@ -37,6 +42,7 @@ MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
 mkdir -p "$LOCK_DIR"
 
 log() { printf '[vmpal-orbs %s %s] %s\n' "${ORB_OPERATION:-?}" "${ORB_ID:-?}" "$*" >&2; }
+fail() { log "error: $*"; exit 1; }
 vmpal() { "$VMPAL" --cli "$@"; }
 
 # "<cpus> <memory GB>" for an orb type, from $ORB_TYPES; fails for a type that isn't there.
@@ -65,11 +71,30 @@ start_within_capacity() {  # <vm> <cpus> <memory GB>
     log "no room on this Mac: running VMs use $1 CPUs and $2 GB; this orb needs $cpus and $mem more, past the limit of $MAX_ORB_CPUS CPUs and $MAX_ORB_MEMORY_GB GB. Pause or delete an orb, or pick a smaller type."
     return 3
   fi
-  vmpal start "$vm" --background --wait --timeout 3m >/dev/null
+  start_vm "$vm"
+}
+
+# One line of a vmpal command's error output.
+oneline() { tr '\n' ' ' | sed 's/ *$//'; }
+
+# Start a VM and wait until it can run commands. A suspended VM whose saved session won't restore
+# (a damaged save, or macOS updated since the suspend) stays suspended, and every retry would fail
+# the same way: discard the session and boot afresh from its disk, as VMPal's Restart button does.
+start_vm() {
+  local vm=$1 err
+  err=$(vmpal start "$vm" --background --wait --timeout 2m 2>&1 >/dev/null) && return 0
+  err=$(printf '%s' "$err" | oneline)
+  if [ "$(vm_state "$vm")" = suspended ]; then
+    log "the saved session didn't restore, so this orb boots afresh: its disk is kept, its memory lost. VMPal: $err"
+    vmpal stop "$vm" --force >/dev/null
+    err=$(vmpal start "$vm" --background --wait --timeout 2m 2>&1 >/dev/null) && return 0
+    err=$(printf '%s' "$err" | oneline)
+  fi
+  fail "$vm didn't start. VMPal: $err. See why in VMPal (vmpal info $vm); Amp retries the spawn, and deleting the orb in Amp gives the thread a new one."
 }
 
 start_orb() {  # <vm> <cpus> <memory GB>
-  export -f vmpal log in_use start_within_capacity
+  export -f vmpal log fail oneline vm_state in_use start_within_capacity start_vm
   export VMPAL ORB_OPERATION ORB_ID MAX_ORB_CPUS MAX_ORB_MEMORY_GB
   /usr/bin/lockf -k -t 240 "$LOCK_DIR/.capacity.lock" /bin/bash -c 'set -euo pipefail; start_within_capacity "$@"' _ "$@"
 }
@@ -99,6 +124,47 @@ golden_for_image() {
 vm_state() {
   vmpal info "$1" --json 2>/dev/null | /usr/bin/python3 -c \
     'import json,sys; print(json.load(sys.stdin).get("state","unknown"))' 2>/dev/null || echo absent
+}
+
+# VM state once it has finished starting, stopping, saving or restoring (the user in VMPal, or a job
+# that timed out), waiting up to 2 minutes.
+settled_state() {
+  local s i
+  for i in $(seq 60); do
+    s=$(vm_state "$1")
+    case $s in starting|stopping|saving|restoring|restarting) sleep 2 ;; *) break ;; esac
+  done
+  echo "$s"
+}
+
+# VMPal's message about what's wrong with a VM, if any.
+vm_problem() {
+  vmpal info "$1" --json 2>/dev/null | /usr/bin/python3 -c \
+    'import json,sys; print((json.load(sys.stdin).get("problem") or "none").replace("\n", " "))' 2>/dev/null || echo none
+}
+
+# Shut a VM down, keeping its disk. seal-identity ends with sync. A guest that hangs late in shutdown
+# (seen once: services stopped, never powered off) would otherwise eat minutes: force it after 60 s.
+shut_down() {
+  if ! vmpal stop "$1" --timeout 60s >/dev/null 2>&1; then
+    log "graceful shutdown hung; forcing off"
+    vmpal stop "$1" --force >/dev/null
+  fi
+}
+
+# The orb's network (docs/network.md). A suspend ends gvforwarder's vsock connection, and its redial
+# makes a new tap0 with a random MAC address, which netproxy drops: a resumed orb gets no address
+# until gvforwarder restarts and sets tap0 up again. With "restart", restart it whatever tap0 says.
+ensure_network() {  # <vm> [restart]
+  on_netproxy "$1" || return 0
+  vmpal exec "$1" --admin --timeout 1m -- /bin/bash -c '
+    has_addr() { for i in $(seq 40); do ip -4 -o addr show tap0 2>/dev/null | grep -q " inet " && return 0; sleep 0.25; done; return 1; }
+    if [ "$1" != restart ] && has_addr; then exit 0; fi
+    systemctl restart gvforwarder.service && has_addr' _ "${2:-}" >/dev/null 2>&1 && return 0
+  if ! launchctl print "gui/$(id -u)/com.amcclosky.vmpal-orbs.netproxy" 2>/dev/null | grep -q 'state = running'; then
+    fail "the orb has no network: vmpal-netproxy isn't running. Start it: launchctl kickstart gui/$(id -u)/com.amcclosky.vmpal-orbs.netproxy (log: ~/Library/Logs/vmpal-orbs/netproxy.log)."
+  fi
+  fail "the orb got no network address from vmpal-netproxy, even after restarting gvforwarder. Look in the orb (journalctl -u gvforwarder -u systemd-networkd) and in ~/Library/Logs/vmpal-orbs/netproxy.log; Amp retries the spawn."
 }
 
 # Write the bootstrap credentials into the orb and (re)start the image's bootstrap unit.
@@ -146,14 +212,20 @@ for _, name in vms[:-keep] if len(vms) > keep else []:
 }
 
 do_spawn() {
-  local state type=${ORB_TYPE:-$DEFAULT_TYPE} spec
+  local state type=${ORB_TYPE:-$DEFAULT_TYPE} spec net=""
   if ! spec=$(type_spec "$type"); then
     log "orb type $type doesn't run on this Mac; it runs: $(awk '!/^#/ && NF {printf "%s ", $1}' "$ORB_TYPES")"
     exit 3
   fi
-  state=$(vm_state "$ORB_ID")
+  state=$(settled_state "$ORB_ID")
   case "$state" in
-    running) log "already running" ;;
+    running)
+      log "already running"
+      if ! vmpal wait "$ORB_ID" --until ready --timeout 1m >/dev/null 2>&1; then
+        log "it runs but can't run commands; restarting it (disk kept)"
+        vmpal restart "$ORB_ID" --reset --wait --timeout 2m >/dev/null 2>&1 ||
+          fail "$ORB_ID runs but can't run commands, even after a restart. VMPal: $(vm_problem "$ORB_ID"). Look at it in VMPal; deleting the orb in Amp gives the thread a new one."
+      fi ;;
     absent)
       local base="" snap="${SNAP_PREFIX}${ORB_SNAPSHOT_ID:-}"
       base=$(golden_for_image "${ORB_IMAGE:-}")
@@ -167,41 +239,54 @@ do_spawn() {
           log "project snapshot $snap predates netproxy; creating from golden $base instead. Delete the project's snapshot in Amp so .agents/setup runs again."
         fi
       else
+        [ -n "${ORB_SNAPSHOT_ID:-}" ] && log "project snapshot $snap isn't on this Mac; Amp runs .agents/setup again"
         log "creating from golden $base (image ${ORB_IMAGE:-default})"
       fi
-      vmpal clone "$base" --name "$ORB_ID" >/dev/null
+      case $(vm_state "$base") in
+        absent) fail "the golden VM $base isn't on this Mac. Build it (golden/build.sh $base --create) or point DEFAULT_GOLDEN in provider/run.sh at one that is, then restart the provider." ;;
+        stopped) ;;
+        *) fail "the golden VM $base isn't shut down ($(vm_state "$base")), and VMPal clones only a shut-down VM. Shut it down: vmpal stop $base." ;;
+      esac
+      local err
+      err=$(vmpal clone "$base" --name "$ORB_ID" 2>&1 >/dev/null) ||
+        fail "VMPal couldn't clone $base: $(printf '%s' "$err" | oneline). Check this Mac's free disk space (df -h ~); Amp retries the spawn."
       set -- $spec
       log "orb type $type: $1 CPUs, $2 GB"
-      vmpal set "$ORB_ID" --cpus "$1" --memory "$2" >/dev/null
+      if ! err=$(vmpal set "$ORB_ID" --cpus "$1" --memory "$2" 2>&1 >/dev/null); then
+        vmpal delete "$ORB_ID" --force --permanently >/dev/null 2>&1 || true
+        fail "VMPal couldn't size the orb as $type: $(printf '%s' "$err" | oneline). Check provider/orb-types against this Mac's limits (vmpal info $base)."
+      fi
       start_orb "$ORB_ID" "$1" "$2" ;;
-    *)  # stopped, suspended, paused: the size it was made with
+    stopped|suspended|paused)  # the size it was made with
       log "resuming from $state"
       on_netproxy "$ORB_ID" || log "warning: this orb predates netproxy and is on VMPal's network (docs/network.md)"
-      start_orb "$ORB_ID" $(vm_size "$ORB_ID") ;;
+      start_orb "$ORB_ID" $(vm_size "$ORB_ID")
+      [ "$state" = stopped ] || net=restart ;;
+    *) fail "$ORB_ID is $state, which the provider can't start from. VMPal: $(vm_problem "$ORB_ID"). Look at it in VMPal; deleting the orb in Amp gives the thread a new one." ;;
   esac
+  ensure_network "$ORB_ID" $net
   # Every spawn (cheap, idempotent): clones and snapshot clones boot with their source's hostname.
   vmpal exec "$ORB_ID" --admin --timeout 1m -- hostnamectl set-hostname "$ORB_ID" >/dev/null || true
-  start_bootstrap "$ORB_ID" >/dev/null
+  start_bootstrap "$ORB_ID" >/dev/null 2>&1 ||
+    fail "Amp's bootstrap didn't start in the orb. Look in it: journalctl -u amp-headless-bootstrap (vmpal exec $ORB_ID --admin -- journalctl -u amp-headless-bootstrap -n 50); Amp retries the spawn."
   log "bootstrap started"
 }
 
 do_pause() {
-  local state; state=$(vm_state "$ORB_ID")
+  local state; state=$(settled_state "$ORB_ID")
   [ "$state" = absent ] && { log "no such orb; nothing to pause"; return 0; }
   if [ -n "${ORB_SNAPSHOT_ID:-}" ]; then
-    local snap="${SNAP_PREFIX}${ORB_SNAPSHOT_ID}"
+    local snap="${SNAP_PREFIX}${ORB_SNAPSHOT_ID}" err
     if [ "$(vm_state "$snap")" = absent ]; then
       # A clone needs a shut-down VM: the orb loses its memory this time (disk is kept).
       # Seal it while running (a suspended or stopped orb's disk still holds its token).
-      [ "$state" != running ] && vmpal start "$ORB_ID" --background --wait --timeout 3m >/dev/null
-      seal_for_clone "$ORB_ID"
-      # seal-identity ends with sync. A guest that hangs late in shutdown (seen once: services stopped,
-      # never powered off) would otherwise eat minutes of the 10-minute budget: force it after 60 s.
-      if ! vmpal stop "$ORB_ID" --timeout 60s >/dev/null 2>&1; then
-        log "graceful shutdown hung; forcing off"
-        vmpal stop "$ORB_ID" --force >/dev/null
-      fi
-      vmpal clone "$ORB_ID" --name "$snap" >/dev/null
+      # start_vm boots afresh from the disk when a saved session won't restore.
+      [ "$state" != running ] && start_vm "$ORB_ID"
+      seal_for_clone "$ORB_ID" ||
+        fail "sealing the orb for project snapshot $snap failed, so no snapshot was saved (an unsealed one would carry this thread's token). Look in it: vmpal exec $ORB_ID --admin -- /usr/local/sbin/seal-identity; Amp retries the pause."
+      shut_down "$ORB_ID"
+      err=$(vmpal clone "$ORB_ID" --name "$snap" 2>&1 >/dev/null) ||
+        fail "VMPal couldn't clone the orb as project snapshot $snap: $(printf '%s' "$err" | oneline). The orb is shut down with its disk kept. Check this Mac's free disk space (df -h ~); Amp retries the pause."
       log "saved project snapshot $snap"
       prune_snapshots
       return 0
@@ -209,14 +294,34 @@ do_pause() {
     log "snapshot $snap already saved"
   fi
   case "$state" in
-    running|paused) vmpal suspend "$ORB_ID" >/dev/null; log "suspended (memory kept)" ;;
-    *) log "already $state" ;;
+    running|paused)
+      local err
+      if ! err=$(vmpal suspend "$ORB_ID" 2>&1 >/dev/null); then
+        # Usually a full disk (a save is up to the orb's memory size). Its memory can't be kept, but
+        # its disk can, and Amp's next spawn boots it.
+        log "suspend failed, so the orb shuts down instead: its disk is kept, its memory lost. VMPal: $(printf '%s' "$err" | oneline)"
+        [ "$(settled_state "$ORB_ID")" = suspended ] || shut_down "$ORB_ID"
+        err=failed
+      fi
+      state=$(settled_state "$ORB_ID")
+      case "$state:$err" in
+        suspended:*) log "suspended (memory kept)" ;;
+        stopped:failed) log "shut down (memory lost)" ;;
+        # VMPal shuts down a Linux VM with GPU acceleration instead of suspending it.
+        stopped:*) log "shut down (memory lost): VMPal can't suspend this orb; a GPU-accelerated Linux VM shuts down instead. Turn its GPU off: vmpal set $ORB_ID --gpu off" ;;
+        *) fail "the orb is $state after the pause, neither suspended nor shut down. VMPal: $(vm_problem "$ORB_ID"). Look at it in VMPal; Amp retries the pause." ;;
+      esac ;;
+    stopped|suspended) log "already $state" ;;
+    *) fail "$ORB_ID is $state, which the provider can't pause. VMPal: $(vm_problem "$ORB_ID"). Look at it in VMPal; Amp retries the pause." ;;
   esac
 }
 
 do_delete() {
-  if [ "$(vm_state "$ORB_ID")" = absent ]; then log "already gone"; return 0; fi
-  vmpal delete "$ORB_ID" --force --permanently >/dev/null
+  local err
+  if [ "$(settled_state "$ORB_ID")" = absent ]; then log "already gone"; return 0; fi
+  err=$(vmpal delete "$ORB_ID" --force --permanently 2>&1 >/dev/null) ||
+    [ "$(vm_state "$ORB_ID")" = absent ] ||
+    fail "VMPal couldn't delete $ORB_ID: $(printf '%s' "$err" | oneline). Delete it in VMPal, or: vmpal delete $ORB_ID --force --permanently."
   log "deleted"
 }
 

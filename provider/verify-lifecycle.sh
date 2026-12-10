@@ -1,0 +1,217 @@
+#!/bin/bash
+# Verifies provider/dispatch.sh's orb lifecycle and its failure handling, on VMs of its own
+# (vmpal-verify-*, orb-snap-vmpal-verify-*), cloned from the golden and deleted at the end. It never
+# touches other VMs. Each case runs dispatch.sh as Amp would, with a fake token, and checks the exit
+# status, the log, and the orb itself: memory kept (a marker process), network through netproxy.
+#
+#   provider/verify-lifecycle.sh [case...]     cases: see CASES below; none runs them all (~3 min)
+#
+# Failures VMPal won't produce on demand (a suspend or clone that fails) come from a wrapper around
+# VMPal that fails one command (FAIL_CMD). A damaged saved session is a real one: bytes overwritten.
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REAL_VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"}
+GOLDEN=${DEFAULT_GOLDEN:-$(sed -n 's/^export DEFAULT_GOLDEN=\${DEFAULT_GOLDEN:-\(.*\)}$/\1/p' "$HERE/run.sh")}
+VM=vmpal-verify-orb
+SNAP_ID=vmpal-verify-snap
+SNAP=orb-snap-$SNAP_ID
+VMDIR="$HOME/Library/Application Support/VMPal/Virtual Machines"
+TMP=$(mktemp -d)
+CASES=(fresh_spawn suspend_resume idempotent damaged_session lost_network suspend_fails
+       gpu_suspend snapshot_pause snapshot_spawn missing_golden clone_fails unknown_type no_room
+       delete)
+passed=0; failed=()
+
+vmpal() { "$REAL_VMPAL" --cli "$@"; }
+state() { vmpal info "$1" --json 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])' 2>/dev/null || echo absent; }
+in_vm() { vmpal exec "$VM" --admin --timeout 1m -- /bin/bash -c "$1" 2>/dev/null; }
+remove() { [ "$(state "$1")" = absent ] || vmpal delete "$1" --force --permanently >/dev/null; }
+cleanup() { remove "$VM"; remove "$SNAP"; rm -rf "$TMP"; }
+trap cleanup EXIT
+
+# A VMPal that fails the command named in FAIL_CMD, as VMPal does, and runs every other one.
+cat >"$TMP/vmpal" <<EOF
+#!/bin/bash
+if [ -n "\${FAIL_CMD:-}" ] && [ "\$2" = "\$FAIL_CMD" ]; then
+  echo "vmpal: injected failure of \$2 (verify-lifecycle.sh)" >&2; exit 1
+fi
+exec "$REAL_VMPAL" "\$@"
+EOF
+chmod +x "$TMP/vmpal"
+
+# dispatch <operation> [VAR=value...]: runs a job for $VM; sets $out (its log) and $rc.
+dispatch() {
+  local op=$1; shift
+  out=$(env ORB_OPERATION="$op" ORB_ID="$VM" ORB_TOKEN=verify-fake-token AMP_URL=http://192.0.2.1 \
+        DEFAULT_GOLDEN="$GOLDEN" VMPAL="$TMP/vmpal" "$@" "$HERE/dispatch.sh" 2>&1)
+  rc=$?
+  printf '%s\n' "$out" | sed 's/^/      /'
+}
+
+check() {  # <what> <command...>
+  local what=$1; shift
+  if "$@"; then echo "    ok: $what"; else echo "    FAILED: $what"; case_ok=false; fi
+}
+logs() { grep -qF -- "$1" <<<"$out"; }
+not_logs() { ! logs "$1"; }
+exits() { [ "$rc" = "$1" ]; }
+is() { [ "$(state "$VM")" = "$1" ]; }
+online() { in_vm 'for i in 1 2 3 4 5; do curl -sf -o /dev/null -m 5 https://example.com && exit 0; sleep 1; done; exit 1'; }
+# Memory kept: a process (a transient unit, since vmpal exec ends its own) and a file in tmpfs.
+mark() { in_vm 'systemctl stop verify-marker 2>/dev/null; systemd-run -q --unit verify-marker sleep 100000 && echo kept >/run/verify-marker'; }
+marked() { in_vm 'systemctl -q is-active verify-marker && [ -f /run/verify-marker ]'; }
+unmarked() { ! marked; }
+fresh() { remove "$VM"; dispatch spawn; }  # a running orb from the golden
+
+fresh_spawn() {
+  remove "$VM"; dispatch spawn
+  check "spawn from the golden succeeds" exits 0
+  check "it runs" is running
+  check "it reaches the internet through netproxy" online
+  check "its hostname is its orb ID" in_vm "[ \"\$(hostname)\" = $VM ]"
+}
+
+suspend_resume() {
+  [ "$(state "$VM")" = running ] || fresh
+  mark
+  dispatch pause
+  check "pause suspends it" is suspended
+  check "pause says so" logs "suspended (memory kept)"
+  check "the saved session is on disk" test -f "$VMDIR/$VM.vmpal/state.vzvmsave"
+  dispatch spawn
+  check "spawn resumes it" exits 0
+  check "it resumed from suspended" logs "resuming from suspended"
+  check "its processes survived (memory kept)" marked
+  check "its network came back" online
+}
+
+idempotent() {
+  [ "$(state "$VM")" = running ] || fresh
+  dispatch spawn
+  check "spawn of a running orb succeeds" exits 0
+  check "and says it was running" logs "already running"
+  dispatch pause; dispatch pause
+  check "a second pause succeeds" exits 0
+  check "and says it was suspended" logs "already suspended"
+  dispatch spawn
+  check "spawn resumes it again" exits 0
+}
+
+damaged_session() {
+  [ "$(state "$VM")" = running ] || fresh
+  mark
+  dispatch pause
+  dd if=/dev/urandom of="$VMDIR/$VM.vmpal/state.vzvmsave" bs=1m count=4 seek=16 conv=notrunc 2>/dev/null
+  dispatch spawn
+  check "spawn recovers from a saved session that won't restore" exits 0
+  check "it says the session was discarded" logs "the saved session didn't restore, so this orb boots afresh"
+  check "it runs" is running
+  check "it booted afresh (marker process gone)" unmarked
+  check "it reaches the internet" online
+}
+
+lost_network() {
+  [ "$(state "$VM")" = running ] || fresh
+  in_vm 'systemctl stop gvforwarder; ip -4 addr flush dev tap0'
+  dispatch spawn
+  check "spawn of a running orb with no network succeeds" exits 0
+  check "its network is back" online
+}
+
+suspend_fails() {
+  [ "$(state "$VM")" = running ] || fresh
+  dispatch pause FAIL_CMD=suspend
+  check "a pause whose suspend fails still succeeds" exits 0
+  check "it says why" logs "suspend failed, so the orb shuts down instead"
+  check "the orb is shut down, disk kept" is stopped
+  dispatch spawn
+  check "spawn boots it again" exits 0
+  check "it reaches the internet" online
+}
+
+gpu_suspend() {
+  [ "$(state "$VM")" = running ] || fresh
+  vmpal set "$VM" --gpu on >/dev/null && vmpal restart "$VM" --apply-settings --wait --timeout 2m >/dev/null
+  dispatch pause
+  check "pause of a GPU-accelerated orb succeeds" exits 0
+  check "it doesn't claim memory was kept" not_logs "suspended (memory kept)"
+  check "it says the orb shut down" logs "shut down (memory lost)"
+  vmpal set "$VM" --gpu off >/dev/null
+  dispatch spawn
+  check "spawn boots it again" exits 0
+}
+
+snapshot_pause() {
+  remove "$SNAP"
+  [ "$(state "$VM")" = suspended ] || { [ "$(state "$VM")" = running ] || fresh; dispatch pause; }
+  dispatch pause ORB_SNAPSHOT_ID="$SNAP_ID"
+  check "a snapshot pause of a suspended orb succeeds" exits 0
+  check "it saved the snapshot" is_snap
+  check "the orb is shut down" is stopped
+}
+is_snap() { [ "$(state "$SNAP")" = stopped ]; }
+
+snapshot_spawn() {
+  [ "$(state "$SNAP")" = stopped ] || snapshot_pause
+  remove "$VM"
+  dispatch spawn ORB_SNAPSHOT_ID="$SNAP_ID"
+  check "spawn from the project snapshot succeeds" exits 0
+  check "it used the snapshot" logs "creating from project snapshot $SNAP"
+  check "it reaches the internet" online
+  remove "$VM"
+  dispatch spawn ORB_SNAPSHOT_ID=vmpal-verify-missing
+  check "spawn with a snapshot this Mac lacks falls back to the golden" exits 0
+  check "and says so" logs "isn't on this Mac"
+}
+
+missing_golden() {
+  remove "$VM"
+  dispatch spawn DEFAULT_GOLDEN=vmpal-verify-no-such-golden
+  check "spawn with a missing golden fails" exits 1
+  check "it says what to do" logs "error: the golden VM vmpal-verify-no-such-golden isn't on this Mac. Build it"
+  check "no orb was left behind" is absent
+}
+
+clone_fails() {
+  remove "$VM"
+  dispatch spawn FAIL_CMD=clone
+  check "spawn whose clone fails fails" exits 1
+  check "it says what to do" logs "error: VMPal couldn't clone $GOLDEN"
+  check "no orb was left behind" is absent
+}
+
+unknown_type() {
+  dispatch spawn ORB_TYPE=huge
+  check "an unknown type fails with exit 3" exits 3
+  check "it lists the types" logs "it runs: small medium large"
+}
+
+no_room() {
+  remove "$VM"
+  dispatch spawn MAX_ORB_CPUS=1
+  check "a spawn past this Mac's limit fails with exit 3" exits 3
+  check "it says what to do" logs "Pause or delete an orb, or pick a smaller type."
+}
+
+delete() {
+  [ "$(state "$VM")" != absent ] || fresh
+  dispatch delete
+  check "delete succeeds" exits 0
+  check "the VM is gone" is absent
+  dispatch delete
+  check "a second delete succeeds" exits 0
+  check "and says so" logs "already gone"
+  dispatch pause
+  check "pause of a deleted orb succeeds" exits 0
+}
+
+[ "$(state "$GOLDEN")" = stopped ] || { echo "golden $GOLDEN isn't a shut-down VM on this Mac" >&2; exit 2; }
+for c in "${@:-${CASES[@]}}"; do
+  echo "== $c"; case_ok=true; start=$(date +%s)
+  "$c"
+  echo "   ($(( $(date +%s) - start ))s)"
+  if $case_ok; then passed=$((passed + 1)); else failed+=("$c"); fi
+done
+echo; echo "passed: $passed; failed: ${#failed[@]} ${failed[*]:-}"
+[ ${#failed[@]} -eq 0 ]

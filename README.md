@@ -33,6 +33,24 @@ memory kept across pause and resume.
 | `delete` | `vmpal delete --force --permanently` |
 | `ORB_IMAGE` | Every image maps to the arm64 golden (`DEFAULT_GOLDEN`, or `~/.config/vmpal-orbs/goldens`) |
 
+### When a job goes wrong
+
+| What happens | What the provider does |
+|---|---|
+| A suspended orb's saved session won't restore (damaged, or macOS updated since) | Discards it (`vmpal stop --force`) and boots the orb afresh from its disk; Amp runs `.agents/resume` |
+| A resumed orb has no network (a suspend drops gvforwarder's vsock link, and its redial makes a tap0 netproxy ignores) | Restarts gvforwarder in the orb |
+| A running orb can't run commands | Restarts it |
+| `vmpal suspend` fails (e.g. a full disk) | Shuts the orb down instead, disk kept, and says so |
+| VMPal shuts an orb down instead of suspending it (GPU on) | Says the memory was lost, not "memory kept" |
+| A project snapshot isn't on this Mac | Starts from the golden; Amp runs `.agents/setup` |
+| The golden is missing or not shut down; a clone, seal or delete fails; netproxy is down; the bootstrap doesn't start | Fails the job with `error: <what went wrong>. <what to do>`, leaving no half-made orb |
+
+`provider/verify-lifecycle.sh` checks the normal lifecycle and these failures, on VMs of its own
+(`vmpal-verify-*`, deleted at the end) in about 2 minutes: a damaged saved session, a lost network,
+a failed suspend, a GPU orb, a missing snapshot, a missing golden and a failed clone. It never
+touches other VMs. A failed seal, delete or bootstrap, a stuck running orb and netproxy being down
+have their error paths but no case. Run it after changing `dispatch.sh` or the golden.
+
 Every job is idempotent and holds a per-orb lock, so Amp's retries are safe. Measured: a new orb
 spawns in 5 to 6 s, a resume takes about 10 s, a snapshot pause 2 to 3 s, a delete 1 s. Amp allows 5
 minutes (10 for a snapshot pause).
