@@ -40,7 +40,8 @@ memory kept across pause and resume.
 | A suspended orb's saved session won't restore (damaged, or macOS updated since) | Discards it (`vmpal stop --force`) and boots the orb afresh from its disk; Amp runs `.agents/resume` |
 | A resumed orb has no network (orbs cloned before `orb-golden-20261210b`: a suspend drops gvforwarder's vsock link, and its redial makes a tap0 netproxy ignores) | Restarts gvforwarder in the orb |
 | A running orb can't run commands | Restarts it |
-| `vmpal suspend` fails (e.g. a full disk) | Shuts the orb down instead, disk kept, and says so |
+| `vmpal suspend` fails, or its saved memory would leave less than `MIN_FREE_DISK_GB` free | Shuts the orb down instead, disk kept, and says so |
+| This Mac has less than `MIN_FREE_DISK_GB` (20 GB) free | Fails a new orb with exit 3 and says what to delete; existing orbs still start |
 | VMPal shuts an orb down instead of suspending it (GPU on) | Says the memory was lost, not "memory kept" |
 | A project snapshot isn't on this Mac | Starts from the golden; Amp runs `.agents/setup` |
 | A project snapshot was made from another golden, or the golden was rebuilt since (`~/.config/vmpal-orbs/lineage/` records each orb's and snapshot's golden and its disk's time) | Deletes the snapshot and says so in the thread's setup log; starts from the golden, Amp runs `.agents/setup` and saves a new snapshot |
@@ -48,8 +49,8 @@ memory kept across pause and resume.
 
 `provider/verify-lifecycle.sh` checks the normal lifecycle and these failures, on VMs of its own
 (`vmpal-verify-*`, deleted at the end) in about 2 minutes: a damaged saved session, a lost network,
-a failed suspend, a GPU orb, a missing snapshot, a missing golden and a failed clone. It never
-touches other VMs. A failed seal, delete or bootstrap, a stuck running orb and netproxy being down
+a failed suspend, a GPU orb, a missing snapshot, a missing golden, a failed clone, a nearly full
+disk and log rotation. It never touches other VMs or the real logs. A failed seal, delete or bootstrap, a stuck running orb and netproxy being down
 have their error paths but no case. Run it after changing `dispatch.sh` or the golden.
 
 Every job is idempotent and holds a per-orb lock, so Amp's retries are safe. Measured: a new orb
@@ -71,6 +72,12 @@ Any other type fails with the list of types this Mac runs. Amp's a1.xxlarge and 
 32 or 44 GB) don't fit this Mac.
 
 Disk is 64 GB per orb (the guest sees 57.6 GB), where Amp-hosted orbs have 60 GB.
+
+Nothing deletes orbs on its own: Amp sends `delete` when a thread is deleted, never when it's
+archived. Every orb keeps its disk until then, and a suspended one also keeps its memory on disk
+(`state.vzvmsave`, up to its memory size). Turn on **Idle Orb Cleanup** in Amp's **Settings → Orbs**
+to have Amp delete orbs idle for 3 to 30 days. The provider keeps `MIN_FREE_DISK_GB` (default 20)
+free: below it no new orb starts, and a pause shuts the orb down instead of saving its memory.
 
 This Mac has 12 CPUs and 32 GB. Every start, fresh or resumed, counts what all running VMs use (orbs,
 golden builds, the user's own VMs) and fails with a clear message when the total would pass **12 CPUs
@@ -101,7 +108,7 @@ launchd/install.sh                   # both agents; re-run after changing a plis
 | Status | `launchctl print gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (or `.netproxy`) |
 | Restart | `launchctl kickstart -k gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` |
 | Stop | `launchctl bootout gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` |
-| Logs | `~/Library/Logs/vmpal-orbs/provider.log`, `~/Library/Logs/vmpal-orbs/netproxy.log` |
+| Logs | `~/Library/Logs/vmpal-orbs/provider.log`, `~/Library/Logs/vmpal-orbs/netproxy.log`; each job moves one past 10 MB (`LOG_MAX_MB`) to `<log>.1` |
 | VMs | `/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli list` |
 
 Run one provider only: two on the same token each start their own orbs. The provider updates amp and

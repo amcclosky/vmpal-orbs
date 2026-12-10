@@ -39,6 +39,12 @@ DEFAULT_TYPE=medium
 # What every running VM on this Mac together may use (12 CPUs, 32 GB): 8 GB stays with macOS.
 MAX_ORB_CPUS=${MAX_ORB_CPUS:-12}
 MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
+# Free disk this Mac keeps for macOS and the running orbs' growth: no new orb below it, and no suspend
+# whose saved memory would take the disk below it.
+MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-20}
+# provider.log and netproxy.log (launchd/*.plist) are kept under this size, plus one older copy.
+LOG_DIR=${VMPAL_ORBS_LOGS:-"$HOME/Library/Logs/vmpal-orbs"}
+LOG_MAX_MB=${LOG_MAX_MB:-10}
 mkdir -p "$LOCK_DIR"
 
 log() { printf '[vmpal-orbs %s %s] %s\n' "${ORB_OPERATION:-?}" "${ORB_ID:-?}" "$*" >&2; }
@@ -72,6 +78,38 @@ start_within_capacity() {  # <vm> <cpus> <memory GB>
     return 3
   fi
   start_vm "$vm"
+}
+
+# GB free on the volume that holds the VMs (VMPal keeps them under ~/Library).
+free_disk_gb() { df -Pk "$HOME" | awk 'NR==2 {print int($4 / 1048576)}'; }
+
+# Fail a new orb when this Mac's disk is below MIN_FREE_DISK_GB: its clone costs nothing at first,
+# but it grows up to 64 GB, and a full disk fails every orb's writes.
+need_disk_for_new_orb() {
+  local free; free=$(free_disk_gb)
+  [ "$free" -ge "$MIN_FREE_DISK_GB" ] && return 0
+  log "this Mac's disk is nearly full: $free GB free, under the $MIN_FREE_DISK_GB GB it keeps, so no new orb starts. Delete orbs of threads you're done with (in Amp, or turn on Idle Orb Cleanup in Settings → Orbs), or old orb-snap-* VMs in VMPal."
+  exit 3
+}
+
+# Whether this Mac has room to suspend a VM: its saved memory (state.vzvmsave) is up to its memory
+# size. Says why not on stdout.
+disk_for_suspend() {  # <vm>
+  local free mem; free=$(free_disk_gb); set -- $(vm_size "$1"); mem=$2
+  [ $(( free - mem )) -ge "$MIN_FREE_DISK_GB" ] && return 0
+  echo "this Mac has $free GB free, and saving this orb's $mem GB of memory would leave less than the $MIN_FREE_DISK_GB GB it keeps."
+  return 1
+}
+
+# Keep provider.log and netproxy.log under LOG_MAX_MB: copy a bigger one to <log>.1 and empty it.
+# Nothing rotates ~/Library/Logs, and launchd's writers append, so they carry on from the start of
+# the emptied file. Lines written between the copy and the emptying are lost. One job at a time.
+rotate_logs() {
+  /usr/bin/lockf -t 0 "$LOCK_DIR/.logs.lock" /bin/bash -c '
+    for f in "$1/provider.log" "$1/netproxy.log"; do
+      [ -n "$(find "$f" -size +"$2"M 2>/dev/null)" ] && cp "$f" "$f.1" && : >"$f"
+    done
+    true' _ "$LOG_DIR" "$LOG_MAX_MB" 2>/dev/null || true
 }
 
 # One line of a vmpal command's error output.
@@ -325,10 +363,10 @@ do_pause() {
   case "$state" in
     running|paused)
       local err
-      if ! err=$(vmpal suspend "$ORB_ID" 2>&1 >/dev/null); then
-        # Usually a full disk (a save is up to the orb's memory size). Its memory can't be kept, but
-        # its disk can, and Amp's next spawn boots it.
-        log "suspend failed, so the orb shuts down instead: its disk is kept, its memory lost. VMPal: $(printf '%s' "$err" | oneline)"
+      # A suspend can fail or nearly fill the disk (a save is up to the orb's memory size). Its memory
+      # can't be kept then, but its disk can, and Amp's next spawn boots it.
+      if ! err=$(disk_for_suspend "$ORB_ID") || ! err="VMPal: $(vmpal suspend "$ORB_ID" 2>&1 >/dev/null)"; then
+        log "suspend failed, so the orb shuts down instead: its disk is kept, its memory lost. $(printf '%s' "$err" | oneline)"
         [ "$(settled_state "$ORB_ID")" = suspended ] || shut_down "$ORB_ID"
         err=failed
       fi
@@ -364,8 +402,11 @@ if [ -z "${VMPAL_ORBS_LOCKED:-}" ]; then
 fi
 
 started=$(date +%s)
+rotate_logs
 case "$ORB_OPERATION" in
-  spawn)  : "${ORB_TOKEN:?spawn needs ORB_TOKEN}"; do_spawn ;;
+  spawn)  : "${ORB_TOKEN:?spawn needs ORB_TOKEN}"
+          [ "$(vm_state "$ORB_ID")" != absent ] || need_disk_for_new_orb
+          do_spawn ;;
   pause)  do_pause ;;
   delete) do_delete ;;
   *) log "unknown operation"; exit 2 ;;

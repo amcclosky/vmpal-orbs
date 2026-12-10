@@ -21,7 +21,7 @@ LINEAGE="${VMPAL_ORBS_CONF:-$HOME/.config/vmpal-orbs}/lineage"
 TMP=$(mktemp -d)
 CASES=(fresh_spawn suspend_resume idempotent damaged_session lost_network suspend_fails
        gpu_suspend snapshot_pause snapshot_spawn stale_snapshot missing_golden clone_fails unknown_type no_room
-       delete)
+       disk_full log_rotation delete)
 passed=0; failed=()
 
 vmpal() { "$REAL_VMPAL" --cli "$@"; }
@@ -45,7 +45,7 @@ chmod +x "$TMP/vmpal"
 dispatch() {
   local op=$1; shift
   out=$(env ORB_OPERATION="$op" ORB_ID="$VM" ORB_TOKEN=verify-fake-token AMP_URL=http://192.0.2.1 \
-        DEFAULT_GOLDEN="$GOLDEN" VMPAL="$TMP/vmpal" "$@" "$HERE/dispatch.sh" 2>&1)
+        DEFAULT_GOLDEN="$GOLDEN" VMPAL="$TMP/vmpal" VMPAL_ORBS_LOGS="$TMP/logs" "$@" "$HERE/dispatch.sh" 2>&1)
   rc=$?
   printf '%s\n' "$out" | sed 's/^/      /'
 }
@@ -206,6 +206,35 @@ no_room() {
   dispatch spawn MAX_ORB_CPUS=1
   check "a spawn past this Mac's limit fails with exit 3" exits 3
   check "it says what to do" logs "Pause or delete an orb, or pick a smaller type."
+}
+
+# A nearly full disk, as a floor above this Mac's free space: no new orb, and a pause shuts the orb
+# down instead of saving its memory, but an existing orb still starts.
+disk_full() {
+  [ "$(state "$VM")" = running ] || fresh
+  dispatch pause MIN_FREE_DISK_GB=100000
+  check "a pause with no disk for the saved memory succeeds" exits 0
+  check "it says why it shut down" logs "saving this orb's"
+  check "the orb is shut down, disk kept" is stopped
+  dispatch spawn MIN_FREE_DISK_GB=100000
+  check "spawn still boots an existing orb" exits 0
+  remove "$VM"
+  dispatch spawn MIN_FREE_DISK_GB=100000
+  check "a new orb on a nearly full disk fails with exit 3" exits 3
+  check "it says what to do" logs "this Mac's disk is nearly full"
+  check "no orb was made" is absent
+}
+
+# A log past LOG_MAX_MB, held open for appending as launchd holds it: kept as <log>.1, and the
+# writer carries on from the start of the emptied log.
+log_rotation() {
+  local f="$TMP/logs/provider.log"
+  mkdir -p "$TMP/logs"; rm -f "$f" "$f.1"
+  exec 7>>"$f"; head -c 2000000 /dev/zero >&7
+  dispatch delete LOG_MAX_MB=1
+  echo after >&7; exec 7>&-
+  check "the big log is kept as provider.log.1" [ "$(stat -f %z "$f.1")" -ge 2000000 ]
+  check "the writer carries on at the start of provider.log" [ "$(cat "$f")" = after ]
 }
 
 delete() {
