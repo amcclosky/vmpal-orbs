@@ -1,0 +1,489 @@
+# Turn a fresh VMPal OS (Debian 13) VM, made with the account `user`, into an Amp orb golden VM.
+# Option B: Debian 13 packages and upstream releases, following Amp's orb image step by step, with only
+# Amp's own pieces (upstream/rootfs, upstream/amp-wayland.tar.gz, install-tools.sh) taken from the image.
+#
+# Runs inside the VM as root, against itself:
+#   ansible-playbook -c local -i localhost, ansible/golden.yml        (build-golden-b.sh does this)
+# Tags: base (apt: just the packages), python, tools, docker, desktop, amp, vmpal, checks. Re-running is safe.
+#
+# Step numbers ("img 31") are lines of upstream/history.txt, the image's build steps in order.
+- name: Amp orb golden VM (option B)
+  hosts: localhost
+  connection: local
+  become: false            # already root; tasks that run as `user` say so
+  gather_facts: true
+  vars:
+    src: "{{ playbook_dir }}/.."                     # the golden-b folder copied into the VM
+    up: "{{ src }}/upstream"
+    recipe: "{{ lookup('file', up + '/recipe.json') | from_json }}"
+    orb_user: user
+    orb_home: /home/user
+
+    # Debian 13 renamed or dropped a few of the image's Debian 12 packages. `t64` renames are found
+    # automatically; these are the rest.
+    apt_renames:
+      libncurses5-dev: libncurses-dev
+      libncursesw5-dev: ""                 # merged into libncurses-dev
+      libxslt-dev: libxslt1-dev            # Debian 12 had both names; 13 only the second
+    # Wanted here but not in Amp's list: acl lets Ansible act as `user`; rsync and the Docker plugins
+    # were in our first golden VM; python3-venv for Debian's own Python.
+    apt_extra: [acl, rsync, python3-venv]
+    # Not in the golden VM, as on Amp-hosted orbs: `amp orb desktop ensure` installs Chromium with apt on
+    # arm64 (Google Chrome on x86_64) the first time the Desktop starts, in about 6 s.
+    apt_exclude: [chromium]
+    docker_packages: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+
+    # Python at /usr/local/bin/python3, as in the image (it builds 3.11.6 from source there).
+    #   uv:     the image's version, as a python-build-standalone build from uv, pip usable without
+    #           --break-system-packages, as in the image.  debian: Debian 13's own python3 only.
+    python_from: uv
+    python_version: "{{ recipe.python_version | default('3.11.6', true) }}"
+    python_dir: /opt/python
+
+    # on: running from boot, as in our verified golden VM. socket: started by the first docker command.
+    # off: as Amp's image (Amp-hosted orbs have the daemon off).
+    docker_start: "off"   # as Amp-hosted orbs: installed, started by whoever needs it (sudo systemctl start docker)
+
+  pre_tasks:
+    - name: Only for the VM it was written for
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.architecture == 'aarch64'
+          - ansible_facts.distribution == 'Debian'
+          - ansible_facts.distribution_major_version | int >= 13
+        fail_msg: "expects VMPal OS (Debian 13) on arm64"
+
+    - name: The account VMPal made exists
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ orb_user }}"
+
+  tasks:
+    # ---------------------------------------------------------------- base: img 3-8, 19, 21, 31, 40
+    - name: Base system
+      tags: [base]
+      block:
+        - name: Boot without a desktop (the orb's Desktop is Amp's own Wayland stack)
+          ansible.builtin.command: systemctl set-default multi-user.target
+          changed_when: false
+
+        - name: Resolve the image's apt packages to Debian 13 names
+          tags: [apt]
+          ansible.builtin.shell: |
+            set -eu
+            for p in {{ (recipe.apt + apt_extra) | difference(apt_exclude) | map('quote') | join(' ') }}; do
+              case " {{ apt_renames.keys() | join(' ') }} " in
+                *" $p "*) ;;
+                *) if apt-cache show --no-all-versions "$p" 2>/dev/null | grep -q '^Package:'; then echo "$p"; continue
+                   elif apt-cache show --no-all-versions "${p}t64" 2>/dev/null | grep -q '^Package:'; then echo "${p}t64"; continue
+                   fi ;;
+              esac
+              {% for old, new in apt_renames.items() %}
+              [ "$p" = {{ old | quote }} ] && { [ -n {{ new | quote }} ] && echo {{ new | quote }}; continue; }
+              {% endfor %}
+              echo "MISSING $p" >&2
+            done
+          args: { executable: /bin/bash }
+          register: apt_resolved
+          changed_when: false
+
+        - name: Report packages Debian 13 doesn't have
+          tags: [apt]
+          ansible.builtin.debug:
+            msg: "{{ apt_resolved.stderr_lines }}"
+          when: apt_resolved.stderr_lines | length > 0
+
+        - name: Install them (img 3-5, 8, 19, 31)
+          tags: [apt]
+          ansible.builtin.apt:
+            lock_timeout: 600
+            name: "{{ apt_resolved.stdout_lines | unique }}"
+            update_cache: true
+            install_recommends: false
+            dpkg_options: force-confdef,force-confold
+
+        - name: Add Debian's trixie-backports
+          tags: [apt, git]
+          ansible.builtin.copy:
+            dest: /etc/apt/sources.list.d/backports.sources
+            content: |
+              Types: deb
+              URIs: http://deb.debian.org/debian
+              Suites: {{ ansible_facts.distribution_release }}-backports
+              Components: main
+              Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+            mode: "0644"
+
+        - name: Read the backports index (apt checks default_release before its own cache update)
+          tags: [apt, git]
+          ansible.builtin.apt:
+            lock_timeout: 600
+            update_cache: true
+
+        - name: Newer git from backports (Amp's image has 2.55 in /opt/git; trixie has 2.47)
+          tags: [apt, git]
+          ansible.builtin.apt:
+            lock_timeout: 600
+            name: git
+            default_release: "{{ ansible_facts.distribution_release }}-backports"
+            state: latest
+            install_recommends: false
+
+        - name: No swap, as in Amp's orbs (with swap, amp-workload.slice's MemoryMax swaps instead of OOM-killing)
+          tags: [swap]
+          ansible.builtin.shell: |
+            set -e
+            sed -i -E 's|^([^#].*[[:space:]]swap[[:space:]].*)$|# amp-orb: no swap # \1|' /etc/fstab
+            systemctl mask swap.target >/dev/null
+            swapoff -a
+            [ -z "$(swapon --show --noheadings)" ]
+          changed_when: false
+
+        - name: Remove what the golden VM leaves out (apt_exclude), from an older build too
+          tags: [apt]
+          ansible.builtin.apt:
+            lock_timeout: 600
+            name: "{{ apt_exclude + (['chromium-common'] if 'chromium' in apt_exclude else []) }}"
+            state: absent
+            purge: true
+            autoremove: true
+
+        - name: Leave Git LFS off system-wide, as the image does (img 31)
+          ansible.builtin.shell: |
+            git lfs uninstall --system >/dev/null 2>&1 || true
+            ! git config --system --get-regexp '^filter\.lfs\.'
+          changed_when: false
+
+        - name: Distrust the two CA roots the image removes (img 21)
+          ansible.builtin.shell: |
+            set -e
+            sed -i -e 's|^mozilla/emSign_ECC_Root_CA_-_G3.crt|!&|' -e 's|^mozilla/Comodo_AAA_Services_root.crt|!&|' /etc/ca-certificates.conf
+            rm -f /usr/share/ca-certificates/mozilla/emSign_ECC_Root_CA_-_G3.crt /usr/share/ca-certificates/mozilla/Comodo_AAA_Services_root.crt
+            update-ca-certificates >/dev/null
+          changed_when: false
+
+        - name: user has passwordless sudo and the sudo group (img 40)
+          ansible.builtin.copy:
+            dest: /etc/sudoers.d/user
+            content: "{{ orb_user }} ALL=(ALL:ALL) NOPASSWD: ALL\n"
+            mode: "0440"
+            validate: visudo -cf %s
+
+        - name: user is in sudo
+          ansible.builtin.user:
+            name: "{{ orb_user }}"
+            groups: [sudo]
+            append: true
+
+        - name: The image's environment for every login and service (img 7, 38-39, 47)
+          ansible.builtin.copy:
+            dest: "{{ item.dest }}"
+            content: "{{ item.content }}"
+            mode: "0644"
+          loop:
+            - dest: /etc/environment
+              content: |
+                PATH="/opt/amp-wayland/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+                LD_LIBRARY_PATH="/opt/amp-wayland/lib"
+                NODE_OPTIONS="--use-system-ca"
+                LANG="C.UTF-8"
+            - dest: /etc/profile.d/amp-orb-env.sh
+              content: |
+                export PATH=/opt/amp-wayland/bin:/usr/local/bin:/usr/local/sbin:$PATH
+                export LD_LIBRARY_PATH=/opt/amp-wayland/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+                export NODE_OPTIONS=--use-system-ca
+                export LANG=C.UTF-8
+
+        - name: Enable ssh (img 31)
+          ansible.builtin.systemd_service:
+            name: ssh
+            enabled: true
+
+    # ---------------------------------------------------------------- tools: img 32-33, 42-45
+    - name: Amp's pinned tools, by Amp's own script
+      tags: [tools]
+      block:
+        - name: Node, websocat, ripgrep, gh, bun, uv (install-tools.sh, unchanged)
+          ansible.builtin.command: sh {{ up }}/install-tools.sh
+          args: { creates: /usr/local/bin/uvx }
+
+        - name: nodejs -> node, as the image links it (img 26)
+          ansible.builtin.file:
+            src: /usr/local/bin/node
+            dest: /usr/local/bin/nodejs
+            state: link
+
+        - name: npm globals, at the image's pins (img 27, 33)
+          ansible.builtin.shell: |
+            set -e
+            for spec in {{ recipe.npm_global | map('quote') | join(' ') }}; do
+              name=${spec%@*}; want=${spec##*@}
+              have=$(npm ls -g --depth=0 --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s||"{}");const d=(j.dependencies||{})[process.argv[1]];process.stdout.write(d?d.version:"")})' "$name")
+              [ "$have" = "$want" ] || { npm install -g "$spec" >/dev/null; echo "installed $spec"; }
+            done
+          args: { executable: /bin/bash }
+          register: npm_out
+          changed_when: npm_out.stdout | length > 0
+
+        - name: Home folders Amp expects (img 42)
+          become: true
+          become_user: "{{ orb_user }}"
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0755"
+          loop: ["{{ orb_home }}/.amp/bin", "{{ orb_home }}/.local/share/amp/bin"]
+
+        - name: Nix, single-user for user (install-tools.sh nix, img 43)
+          become: true
+          become_user: "{{ orb_user }}"
+          ansible.builtin.command: sh {{ up }}/install-tools.sh nix
+          args: { creates: /usr/local/bin/nix }
+          environment: { HOME: "{{ orb_home }}", USER: "{{ orb_user }}" }
+
+    # ---------------------------------------------------------------- python: img 9-17, 20
+    - name: Python at /usr/local/bin, as the image has it
+      tags: [python]
+      when: python_from == 'uv'
+      block:
+        - name: Install CPython {{ python_version }} with uv
+          ansible.builtin.command: uv python install {{ python_version }} --no-bin
+          environment: { UV_PYTHON_INSTALL_DIR: "{{ python_dir }}" }
+          args: { creates: "{{ python_dir }}/.lock-{{ python_version }}" }
+          register: uvpy
+
+        - name: Remember it is installed
+          ansible.builtin.file:
+            path: "{{ python_dir }}/.lock-{{ python_version }}"
+            state: touch
+            mode: "0644"
+          when: uvpy is changed
+
+        - name: Find its folder
+          ansible.builtin.find:
+            paths: "{{ python_dir }}"
+            patterns: "cpython-{{ python_version }}-linux-aarch64-gnu"
+            file_type: directory
+          register: pydir
+          failed_when: pydir.matched != 1
+
+        - name: Let pip install into it, as in the image (no PEP 668 marker)
+          ansible.builtin.shell: rm -f {{ pydir.files[0].path }}/lib/python*/EXTERNALLY-MANAGED
+          changed_when: false
+
+        - name: Link its commands into /usr/local/bin (img 12)
+          ansible.builtin.shell: |
+            set -e
+            py={{ pydir.files[0].path }}
+            v=$(echo {{ python_version }} | cut -d. -f1,2)
+            "$py/bin/python3" -m ensurepip --upgrade >/dev/null 2>&1 || true
+            for b in python$v python3 python pip$v pip3 pip pydoc3 python3-config 2to3; do
+              src="$py/bin/$b"; [ -e "$src" ] || src="$py/bin/$(echo $b | sed 's/^python$/python3/; s/^pip$/pip3/')"
+              [ -e "$src" ] && ln -sfn "$src" "/usr/local/bin/$b"
+            done
+            /usr/local/bin/python3 --version
+          changed_when: false
+
+        - name: pip and certifi as the image upgrades them (img 20)
+          ansible.builtin.command: /usr/local/bin/python3 -m pip install --no-cache-dir --upgrade "pip>=26.2.2" "certifi>=2026.10.19"
+          changed_when: false
+
+    # ---------------------------------------------------------------- docker: img 34
+    - name: Docker Engine from Docker's repo
+      tags: [docker]
+      block:
+        - name: Folders for Docker's key and socket settings
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0755"
+          loop: [/etc/apt/keyrings, /etc/systemd/system/docker.socket.d]
+
+        - name: Docker's key
+          ansible.builtin.get_url:
+            url: https://download.docker.com/linux/debian/gpg
+            dest: /etc/apt/keyrings/docker.asc
+            mode: "0644"
+
+        - name: Docker's repo, for this release
+          ansible.builtin.copy:
+            dest: /etc/apt/sources.list.d/docker.list
+            content: "deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian {{ ansible_facts.distribution_release }} stable\n"
+            mode: "0644"
+
+        - name: Install it
+          ansible.builtin.apt:
+            lock_timeout: 600
+            name: "{{ docker_packages }}"
+            update_cache: true
+            install_recommends: false
+
+        - name: user is in docker (img 40)
+          ansible.builtin.user:
+            name: "{{ orb_user }}"
+            groups: [docker]
+            append: true
+
+        - name: Docker socket open to every user in the VM
+          # Amp runs agent commands with `sudo systemd-run --uid=user`, which keeps root's groups, not
+          # user's, so the docker group doesn't apply. user has passwordless root anyway.
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/docker.socket.d/amp-orb.conf
+            content: "[Socket]\nSocketMode=0666\n"
+            mode: "0644"
+
+        - name: When Docker starts
+          ansible.builtin.shell: |
+            set -e
+            case {{ docker_start | quote }} in
+              socket) systemctl disable docker.service containerd.service >/dev/null 2>&1; systemctl enable docker.socket ;;
+              off)    systemctl disable --now docker.service docker.socket containerd.service >/dev/null 2>&1 ;;
+              on)     systemctl enable docker.service containerd.service docker.socket ;;
+              *)      echo "docker_start must be on, socket or off" >&2; exit 1 ;;
+            esac
+          changed_when: false
+
+    # ---------------------------------------------------------------- desktop: img 36
+    - name: Amp's Desktop stack, the one piece only the image has
+      tags: [desktop]
+      block:
+        - name: Unpack /opt/amp-wayland from its image layer
+          ansible.builtin.unarchive:
+            src: "{{ up }}/amp-wayland.tar.gz"
+            dest: /
+            remote_src: true
+            creates: /opt/amp-wayland/bin/labwc
+          register: wayland
+
+        - name: Replace it when the layer changes
+          ansible.builtin.shell: |
+            set -e
+            want=$(sha256sum {{ up }}/amp-wayland.tar.gz | cut -d' ' -f1)
+            have=$(cat /opt/amp-wayland/.layer-sha256 2>/dev/null || true)
+            if [ "$want" != "$have" ]; then
+              rm -rf /opt/amp-wayland && tar -xzf {{ up }}/amp-wayland.tar.gz -C / && echo "$want" > /opt/amp-wayland/.layer-sha256
+              echo replaced
+            fi
+          register: wayland_sync
+          changed_when: "'replaced' in wayland_sync.stdout"
+
+    # ---------------------------------------------------------------- amp runtime: img 46-51
+    - name: Amp's orb runtime
+      tags: [amp]
+      block:
+        - name: The image's rootfs layer, system files (img 48)
+          ansible.builtin.shell: |
+            set -e
+            cd {{ up }}/rootfs
+            find etc usr -type f | while read -r f; do install -D -o root -g root -m 0644 "$f" "/$f"; done
+            chmod 0755 /usr/local/bin/amp-* /usr/local/bin/tmux-sync-env
+            chmod 0440 /etc/sudoers.d/amp-systemd-run
+            visudo -cf /etc/sudoers.d/amp-systemd-run >/dev/null
+          changed_when: false
+
+        - name: The image's rootfs layer, user's files (img 48)
+          ansible.builtin.shell: |
+            set -e
+            cd {{ up }}/rootfs/home/user
+            find . -type f | while read -r f; do install -D -o {{ orb_user }} -g {{ orb_user }} -m 0644 "$f" "{{ orb_home }}/$f"; done
+          changed_when: false
+
+        - name: agent-browser uses Debian's Chromium (img 49)
+          ansible.builtin.shell: |
+            set -e
+            f={{ orb_home }}/.agent-browser/config.json
+            jq '.executablePath = "/usr/bin/chromium"' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+            chown -R {{ orb_user }}:{{ orb_user }} {{ orb_home }}
+          changed_when: false
+
+        - name: The amp CLI, current release (img 50; it updates itself at each orb start)
+          become: true
+          become_user: "{{ orb_user }}"
+          ansible.builtin.shell: |
+            set -e
+            [ -x {{ orb_home }}/.amp/bin/amp ] || curl -fsSL https://ampcode.com/install.sh | bash
+            test -x {{ orb_home }}/.amp/bin/amp
+          environment: { HOME: "{{ orb_home }}" }
+          changed_when: false
+
+        - name: Its links and first-start marker, as the image writes them (img 51)
+          ansible.builtin.shell: |
+            set -e
+            ln -sfn {{ orb_home }}/.amp/bin/amp {{ orb_home }}/.local/share/amp/bin/amp
+            ln -sfn {{ orb_home }}/.amp/bin/amp /usr/local/bin/amp
+            v=$(env -i HOME=/tmp/amp-version-home PATH=/usr/bin:/bin {{ orb_home }}/.amp/bin/amp --version | awk 'NR == 1 { print $1 }')
+            rm -rf /tmp/amp-version-home
+            printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$'
+            printf 'template %s\n' "$v" > {{ orb_home }}/.amp/prepared-headless-release
+            chown -h {{ orb_user }}:{{ orb_user }} {{ orb_home }}/.amp/prepared-headless-release {{ orb_home }}/.local/share/amp/bin/amp
+          changed_when: false
+
+        - name: Empty env files, so the units can load before a spawn writes them
+          ansible.builtin.shell: |
+            install -d -o {{ orb_user }} -g {{ orb_user }} {{ orb_home }}/.config/amp {{ orb_home }}/workspace
+            for f in headless-bootstrap.env headless.env; do
+              [ -f {{ orb_home }}/.config/amp/$f ] || install -m 0600 -o {{ orb_user }} -g {{ orb_user }} /dev/null {{ orb_home }}/.config/amp/$f
+            done
+          changed_when: false
+
+        - name: Start what the image starts; bootstrap stays off (dispatch.sh starts it per spawn)
+          ansible.builtin.shell: |
+            set -e
+            systemctl daemon-reload
+            systemctl enable amp-headless-env.path websocat.service ssh
+            systemctl disable amp-headless-bootstrap.service amp-headless.service >/dev/null 2>&1 || true
+          changed_when: false
+
+    # ---------------------------------------------------------------- vmpal: our additions
+    - name: VMPal provider additions
+      tags: [vmpal]
+      block:
+        - name: No soft memory limit on agent work, as on Amp-hosted orbs
+          # Amp's bootstrap writes amp-workload.slice.d/resources.conf with MemoryHigh below MemoryMax on
+          # self-hosted orbs. Without swap, MemoryHigh can't reclaim anonymous memory, so a runaway
+          # command is throttled forever instead of OOM-killed. Hosted a1.small and a1.medium set
+          # MemoryHigh=infinity and kill cleanly at MemoryMax. zz- sorts after resources.conf, so it wins.
+          ansible.builtin.file: { path: /etc/systemd/system/amp-workload.slice.d, state: directory, mode: "0755" }
+
+        - name: Write it
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/amp-workload.slice.d/zz-vmpal-no-memory-high.conf
+            content: "[Slice]\nMemoryHigh=infinity\n"
+            mode: "0644"
+
+        - name: seal-identity, run before the golden VM or a project snapshot is cloned
+          ansible.builtin.copy:
+            src: "{{ src }}/seal-identity.sh"
+            dest: /usr/local/sbin/seal-identity
+            mode: "0755"
+
+    # ---------------------------------------------------------------- checks
+    - name: Amp's own smoke test, with Debian's git and magick in place of /opt/git and /opt/imagemagick, and without its browser check when Chromium is left out
+      tags: [checks]
+      block:
+        - name: Patch only those two paths
+          ansible.builtin.shell: |
+            set -e
+            # Its browser check needs Chromium, which the Desktop installs on first start (apt_exclude).
+            sed -e 's|/opt/git/bin/git|/usr/bin/git|g' -e 's|/opt/imagemagick/bin/magick|/usr/bin/magick|g' \
+              {% if 'chromium' in apt_exclude %}-e '/AGENT_BROWSER_ARGS/,/get text/d' {% endif %}\
+              {{ up }}/amp-arm64-smoke-test > /usr/local/bin/amp-arm64-smoke-test
+            chmod 0755 /usr/local/bin/amp-arm64-smoke-test
+            diff {{ up }}/amp-arm64-smoke-test /usr/local/bin/amp-arm64-smoke-test | grep -c '^>'
+          register: patched
+          changed_when: false
+
+        - name: Run it as user
+          become: true
+          become_user: "{{ orb_user }}"
+          ansible.builtin.shell: |
+            . /etc/profile.d/amp-orb-env.sh
+            /usr/local/bin/amp-arm64-smoke-test
+          args: { executable: /bin/bash, chdir: /tmp }
+          environment: { HOME: "{{ orb_home }}" }
+          register: smoke
+          changed_when: false
+
+        - name: Result
+          ansible.builtin.debug:
+            msg: "{{ smoke.stdout_lines[-1] }}"

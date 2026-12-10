@@ -1,0 +1,68 @@
+# Handoff: vmpal-mini, a self-hosted Amp orb provider on VMPal (2026-12-09)
+
+You're taking over this project from a Claude Code session. Its full transcript, with every command,
+result and decision, is:
+
+    /Users/amcclosky/.claude/projects/-Users-amcclosky-scratch/16ffd4d0-4819-4a6f-b0d1-e87a4c435ed3.jsonl
+
+It's JSONL (one message per line). Search it with `grep`/`jq` rather than reading it whole: it's long.
+
+## Goal
+Run Amp orbs as full VMPal VMs on this Mac (Apple Silicon), as the self-hosted orb provider named
+**vmpal-mini** (https://ampcode.com/docs/orbs/self-hosted), matching Amp-hosted orbs as closely as possible.
+
+## Where things are (all under ~/scratch/vmpal-orbs/)
+- `dispatch.sh`: the provider's lifecycle script (spawn/pause/delete). Spawn = APFS clone of a golden VM
+  (env `DEFAULT_GOLDEN`, else `orb-golden`), write ORB_TOKEN/AMP_URL, start `amp-headless-bootstrap`.
+  Pause = VMPal suspend (memory kept), or a project snapshot VM when Amp asks for one.
+- `seal-identity.sh`: resets machine-id, SSH host keys, Docker engine ID, env files before cloning.
+- `provision-golden.sh`: option C, the old golden VM (`orb-golden`) built from the exported orb image.
+- `golden-b/`: **option B, current**. Debian 13 (VMPal OS) + Ansible recipe rebuilt from the orb image's
+  build history; only Amp's own pieces (rootfs layer, install-tools.sh, amp-wayland, smoke test) are
+  taken from the image by layer digest. `README.md` there explains everything; `build-golden-b.sh <vm>
+  [--create]` builds, removes Ansible, seals and shuts down; `fetch-upstream.py --check` exits 10 when
+  Amp changes what B depends on.
+- `compare/`: `orb-inventory.sh` (run in an orb: sys|env|svc|pkgs|mem|after) and `FINDINGS.md`
+  (Amp-hosted a1.small/a1.medium vs vmpal-mini).
+- `PROPOSAL.md`: the original proposal and end-to-end results (from option C).
+- `orb-lifecycle-test/`: a test project with `.agents/setup`, `.agents/resume`, a service and portal.
+
+## Current state
+- The provider runs as a launchd user agent, `com.amcclosky.vmpal-orbs.provider`
+  (`~/Library/LaunchAgents/com.amcclosky.vmpal-orbs.provider.plist`). It starts at login and restarts if it
+  exits. The agent runs `run-provider.sh`, which reads `AMP_ORB_PROVIDER_TOKEN` from
+  `~/.config/vmpal-orbs/provider-token` (private: never print it), sets `DEFAULT_GOLDEN=orb-golden-b`, and
+  execs `amp orb provider dispatch.sh`. Log: `~/Library/Logs/vmpal-orbs/provider.log`. The provider updates
+  amp and restarts itself in place.
+  - Status: `launchctl print gui/$(id -u)/com.amcclosky.vmpal-orbs.provider`
+  - Restart: `launchctl kickstart -k gui/$(id -u)/com.amcclosky.vmpal-orbs.provider`
+  - Stop and disable: `launchctl bootout gui/$(id -u)/com.amcclosky.vmpal-orbs.provider`
+  - Start again: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.amcclosky.vmpal-orbs.provider.plist`
+  Don't also start one by hand: two providers on one token each start their own orbs.
+- VMPal CLI: `/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli`
+  (`list`, `info --json`, `exec <vm> [--admin] -- cmd`, `cp`, `start`, `stop`, `set`). VMPal's MCP tools
+  do the same.
+- `orb-golden-b` is built, sealed and tested on real threads: bootstrap, git 2.53 (trixie-backports),
+  Node 26.13.1, Python 3.11.6, Docker, Desktop + agent-browser, Terminal, cgroup validator.
+- Matched to Amp-hosted orbs today: no swap, Docker installed but off at boot, no Chromium in the golden
+  VM (Amp's `/opt/amp-desktop/install-app` installs Debian chromium on arm64 at first Desktop start; it
+  picks the browser by architecture, so Google's arm64 Chrome repo doesn't change it), and a drop-in
+  `amp-workload.slice.d/zz-vmpal-no-memory-high.conf` setting `MemoryHigh=infinity` (Amp's bootstrap
+  writes a MemoryHigh below MemoryMax on self-hosted orbs; with no swap a runaway command hung instead
+  of being OOM-killed).
+- Security fix today: VMPal's defaults had shared `~/Downloads` read-write plus clipboard, drag and drop,
+  GPU and local network into `orb-golden-b` and its orbs. All off now; `build-golden-b.sh` enforces it.
+
+## Open items (ask the user before doing any of these)
+- Network isolation: orbs can reach this Mac and the LAN. Proposed `pf` rules on the Mac, not written;
+  needs the user's OK (it changes the Mac's firewall).
+- Smaller differences in `compare/FINDINGS.md`: /tmp is tmpfs in our orbs (disk on hosted), LLMNR on,
+  ~300 GNOME packages from VMPal's desktop installer, guest sees a 922 GB disk capped at 64 GB.
+- `orb-golden` (option C) still has the swap partition and the soft-limit hang; B replaces it.
+- Many test VMs and threads exist (`amp-*`, `orb-snap-*`, `fedora-test*`, `amp-test-0001`,
+  `orb-agentos*`). Don't delete VMs without asking; deleting a thread in Amp makes the provider delete
+  its orb.
+
+## Rules the user set
+Don't delete VMs, change firewall or account settings, or publish anything without asking. Keep the
+provider token and the user's email private.

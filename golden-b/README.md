@@ -1,0 +1,141 @@
+# Golden VM, option B: our own recipe, Amp's pieces by layer
+
+This builds the VMPal golden VM for Amp orbs from **Debian 13 packages and upstream releases**,
+following Amp's orb image step by step. Only Amp's own pieces come from the image, and they are taken
+from its registry layer by layer, without Docker.
+
+**Status: built and tested (2026-12-09) as the VM `orb-golden-b`.** The build passes Amp's own smoke
+test, and a second run changes nothing. Real vmpal-mini threads on clones of it ran: git 2.53, Node
+26.13.1, Python 3.11.6, Docker, Amp's units, the Desktop, and every check in
+`amp-validate-workload-cgroups` (slices, OOM handling, services, tmux, Docker containers) except its
+`envd.service` check. `envd` is E2B's in-sandbox daemon, which only Amp-hosted orbs have. Found and fixed
+while building: a fresh VM runs apt at first start (VMPal Tools), so the build waits for the apt lock;
+Ansible needs apt's index refreshed before installing from backports; and VMPal OS's installer adds a swap
+partition, which stopped `amp-workload.slice`'s memory limit from OOM-killing (it swapped instead), so the
+playbook turns swap off, as in Amp's orbs. `.agents/setup` snapshots, portals and Terminal haven't been
+rerun on B; they don't depend on anything B changed.
+
+**Matched to Amp-hosted orbs (2026-12-09)**, after comparing with hosted a1.small and a1.medium orbs
+(`../compare/FINDINGS.md`), and checked on a real thread:
+- **Docker is installed but off at boot** (`docker_start: off`). `sudo systemctl start docker` starts it;
+  the socket is open to `user`.
+- **No Chromium in the golden VM** (`apt_exclude`). `amp orb desktop ensure` installs it with apt on
+  arm64 the first time the Desktop starts (about 6 s), as hosted x86_64 orbs fetch Google Chrome. Until
+  then `agent-browser` has no browser. The smoke test's browser check is skipped for that reason.
+- **No soft memory limit on agent work.** Amp's bootstrap gives self-hosted orbs `MemoryHigh` below
+  `MemoryMax`; with no swap, a runaway command was throttled forever instead of killed. A drop-in sets
+  `MemoryHigh=infinity`, as on hosted orbs: the same test is now OOM-killed at the limit and the agent
+  keeps running. `amp-validate-workload-cgroups` reports this as a failure, as it would on hosted orbs.
+
+## Files
+
+| File | Runs on | What it does |
+|---|---|---|
+| `fetch-upstream.py` | Mac | Reads the orb image from its registry anonymously and saves Amp's pieces into `upstream/`. `--check` reports whether they changed. |
+| `upstream/` | (data) | What the last fetch saved (below). Regenerate it; don't edit it. |
+| `ansible/golden.yml` | in the VM | The recipe. Runs as root with `-c local`. Can be run again. |
+| `build-golden-b.sh` | Mac | Creates or starts the VM, copies the recipe in, installs `ansible-core`, runs the playbook, removes Ansible, seals, shuts down. |
+| `../seal-identity.sh` | in the VM | Shared with option C. Installed as `/usr/local/sbin/seal-identity`. |
+
+## Where the definition comes from
+
+Amp doesn't publish the image's Dockerfile: its labels point to the private `github.com/ampcode/amp`
+(`orb/Dockerfile`). The image still holds almost all of it:
+
+- **`upstream/history.txt`**: all 55 build steps, in order. The playbook's comments cite them as "img N".
+- **`upstream/install-tools.sh`**: Amp's tool installer, recovered **verbatim** from its own `COPY` layer
+  (a later step deletes it, but layers keep it). It pins, with SHA-256s:
+  - Node 26.13.1, websocat 1.14.1, ripgrep 14.1.0, gh 2.99.0, bun 1.4.4, uv 0.12.9;
+  - Nix 2.35.3, which it runs a second time as `user`.
+
+  The playbook runs it unchanged.
+- **`upstream/rootfs/`**: the 102 kB `COPY ./rootfs /` layer:
+  - the `amp-*` systemd units and slices, `websocat.service`, the ssh drop-in, `daemon.json`, the sudoers rule;
+  - the helpers `amp-headless-update-binary`, `amp-headless-apply-env`, `amp-run-workload`,
+    `amp-validate-workload-cgroups`, `tmux-sync-env`;
+  - `user`'s `.bashrc`, `.tmux.conf`, `.agent-browser/config.json` and `.config/amp/AGENTS.md`.
+- **`upstream/amp-wayland.tar.gz`**: the `/opt/amp-wayland` layer (labwc, waymote) for the Desktop. It is
+  built elsewhere in Amp's build and is the only binary taken from the image.
+- **`upstream/amp-arm64-smoke-test`**: Amp's own check of what an orb must have. Our acceptance test.
+- **`upstream/recipe.json`**: parsed from the history:
+  - the apt packages (115);
+  - the npm globals at their pins (`yarn@1.22.19`, `pnpm@12.0.0`, `agent-browser@0.38.1`);
+  - the build arguments and the Python version (3.11.6).
+- **`upstream/MANIFEST.json`**: the image digest and labels, and the digest of each layer taken.
+
+## Every image step, and what B does with it
+
+| Image steps | In Amp's image | In B |
+|---|---|---|
+| 1-5, 8 | Debian 12 buildpack-deps: compilers and dev libraries | **Same package list**, resolved to Debian 13 names (`t64` renames found automatically; `libncurses5-dev` → `libncurses-dev`) |
+| 9-17, 20 | Python 3.11.6 built from source into `/usr/local`, pip upgraded | `python_from: uv`: the **same version** from uv (python-build-standalone) in `/opt/python`, linked into `/usr/local/bin`, with no PEP 668 marker so `pip install` works as in the image. `python_from: debian` uses Debian's 3.13 instead |
+| 19 | Debian `gh`, then purged by `install-tools.sh` | Skipped; `install-tools.sh` installs the pinned `gh` |
+| 21 | Two Mozilla CA roots distrusted | Same |
+| 22-27 | Node 20.9 (replaced by `install-tools.sh`'s 26.13.1), the `nodejs` link, yarn 1.22.19 | The `nodejs` link and yarn at the image's pin; Node from `install-tools.sh` |
+| 31 | The big apt layer: ssh, tmux, ffmpeg, chromium, the Desktop's libraries and so on | Same list, Debian 13 versions. `git lfs uninstall --system`, ssh on |
+| 32-33 | `install-tools.sh`, then `pnpm` and `agent-browser` | **Verbatim**, same pins |
+| 34 | Docker CE from Docker's repo, daemon off | Same repo, plus the buildx and compose plugins. `docker_start: on` (default, as verified in our first golden VM); `socket` starts it on first use; `off` matches Amp. Socket `0666` for `amp-run-workload` |
+| 35, 37 | `/opt/git` (2.55) and `/opt/imagemagick` (7.1.2) from build stages | git from **trixie-backports** (2.53 today) and **Debian's** ImageMagick 7.1.1, which has `magick`, webp, tiff and heic |
+| 36 | `/opt/amp-wayland` | **From the image**, by layer |
+| 38-39, 47 | `PATH`, `LD_LIBRARY_PATH`, `NODE_OPTIONS=--use-system-ca` | `/etc/environment` and `/etc/profile.d`, minus the `/opt/git` and `/opt/imagemagick` entries |
+| 40 | `user`, passwordless sudo, groups sudo and docker | Same, on the account VMPal made |
+| 42-45 | `~/.amp/bin`, Nix for `user` | Same, by `install-tools.sh nix` |
+| 48-49 | rootfs layer, Chromium path for agent-browser, units enabled | **Verbatim**, the same `jq` edit, `amp-headless-env.path` and websocat on |
+| 50-51 | The `amp` binary built in Amp's CI, links, `prepared-headless-release` | `amp` from `ampcode.com/install.sh` (it updates itself at each orb start anyway), the same links and marker |
+| 52-53 | Smoke test | Run at the end, with `/opt/git/bin/git` → `/usr/bin/git` and `/opt/imagemagick/bin/magick` → `/usr/bin/magick`, its only two changes |
+| (none) | | **Ours:** `multi-user.target`, empty env files, `amp-headless-bootstrap` left off (`dispatch.sh` starts it), `seal-identity` |
+
+## Build
+
+```sh
+cd ~/scratch/vmpal-orbs/golden-b
+./fetch-upstream.py                          # refresh upstream/ (about 6 MB)
+./build-golden-b.sh orb-golden-b --create    # new VM, about 64 GB disk limit, 4 CPUs, 8 GB
+```
+
+Then check it in a real orb before the provider uses it:
+
+1. Point `~/.config/vmpal-orbs/goldens` at it for one image, or clone it by hand and spawn into it.
+2. Run one thread covering: a command, Docker, `.agents/setup`, a portal, the Desktop with the agent
+   driving Chrome, and Terminal.
+3. In that running orb, run `sudo amp-validate-workload-cgroups` (expect only its `envd.service` check, for
+   E2B's daemon, to fail; `sed '78,85d'` the script to skip it). It checks the `amp-control` and
+   `amp-workload` slices on Debian 13's systemd, which only works with Amp's services running.
+
+## Staying up to date
+
+```sh
+./fetch-upstream.py --check     # exit 0: unchanged; 10: Amp changed its orb runtime
+```
+
+`--check` compares what B depends on: the four layers (install-tools, rootfs, amp-wayland, smoke-test),
+and every build step and `ENV` of the image except the base image's own files, so any change to Amp's
+Dockerfile counts. It ignores the image digest, which changes with every Amp release because the image
+carries the `amp` binary: during the day this was written the digest changed three times while all of
+these stayed the same. A daily job:
+
+1. `--check` exits 10;
+2. `./fetch-upstream.py`;
+3. `./build-golden-b.sh orb-golden-b-new --create`;
+4. the real-orb check;
+5. swap `goldens`, and keep the previous golden VM until the new one has served real threads.
+
+## Known gaps and risks
+
+- **Not built as a VM yet.** Expect fixes in the systemd, Docker and Amp steps on the first run.
+- **Compared with option C (`../provision-golden.sh`), B changes less than it seems.** C also
+  installed every apt package from Debian 13 and ran Amp's slices, units and `amp-wayland` on Debian
+  13's systemd, xwayland, dbus and Chromium. The Desktop, the agent driving Chrome and workload commands
+  were verified on that. And B runs `install-tools.sh` unchanged, so Node, bun, rg, gh, uv, websocat and
+  Nix in `/usr/local` are exactly Amp's. What B actually changes:
+  - git from Debian's trixie-backports (2.53 today, tracks upstream within a release or two) instead of Amp's 2.55;
+  - ImageMagick 7.1.1 (Debian) instead of 7.1.2;
+  - Python 3.11.6 from python-build-standalone instead of Amp's own build (same version);
+  - the build no longer copies Debian 12 binaries out of the image, except `amp-wayland`.
+- **Compared with Amp-hosted orbs**, B, like C, has Debian 13's ffmpeg, tmux, Chromium and libraries
+  where Amp has Debian 12's. A project's `.agents/setup` that pins a Debian 12 package version would
+  notice.
+- **`install-tools.sh` is run as it comes.** If Amp changes it in a way that depends on a step B
+  replaces, it fails loudly: it checks every version it installs.
+- **The rootfs layer is Amp's internals.** A new unit or helper may need a package B doesn't install.
+  `--check` flags the change; the smoke test and the real-orb check are what show whether it matters.
