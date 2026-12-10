@@ -7,46 +7,65 @@
 #   provider/verify-lifecycle.sh [case...]     cases: see CASES below; none runs them all (~3 min)
 #
 # Failures VMPal won't produce on demand (a suspend or clone that fails) come from a wrapper around
-# VMPal that fails one command (FAIL_CMD). A damaged saved session is a real one: bytes overwritten.
+# VMPal that fails the commands in FAIL_CMD, only those whose arguments hold FAIL_ARG if it's set. A
+# damaged saved session is a real one: bytes overwritten. Netproxy down is a launchctl, first on the
+# jobs' PATH, that finds no netproxy; the real one keeps running. Jobs prune only snapshots of their
+# own (SNAP_PREFIX).
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REAL_VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"}
 GOLDEN=${DEFAULT_GOLDEN:-$(sed -n 's/^export DEFAULT_GOLDEN=\${DEFAULT_GOLDEN:-\(.*\)}$/\1/p' "$HERE/run.sh")}
 VM=vmpal-verify-orb
-SNAP_ID=vmpal-verify-snap
-SNAP=orb-snap-$SNAP_ID
+VM2=vmpal-verify-orb2
+SNAP_PREFIX=orb-snap-vmpal-verify-
+SNAP_ID=snap
+SNAP=$SNAP_PREFIX$SNAP_ID
 VMDIR="$HOME/Library/Application Support/VMPal/Virtual Machines"
 LINEAGE="${VMPAL_ORBS_CONF:-$HOME/.config/vmpal-orbs}/lineage"
 SNAPSHOTS_LOCK="${VMPAL_ORBS_CONF:-$HOME/.config/vmpal-orbs}/locks/.snapshots.lock"
 TMP=$(mktemp -d)
 CASES=(fresh_spawn suspend_resume idempotent damaged_session lost_network suspend_fails
        gpu_suspend snapshot_no_room snapshot_pause snapshot_spawn snapshot_lock stale_snapshot missing_golden
-       clone_fails late_failure unknown_type no_room disk_full log_rotation delete)
+       clone_fails late_failure unknown_type no_room disk_full log_rotation seal_fails bootstrap_fails
+       stuck_running netproxy_down running_golden prune_snapshots delete_fails delete)
 passed=0; failed=()
 
 vmpal() { "$REAL_VMPAL" --cli "$@"; }
 state() { vmpal info "$1" --json 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])' 2>/dev/null || echo absent; }
 in_vm() { vmpal exec "$VM" --admin --timeout 1m -- /bin/bash -c "$1" 2>/dev/null; }
 remove() { [ "$(state "$1")" = absent ] || vmpal delete "$1" --force --permanently >/dev/null; rm -f "$LINEAGE/$1"; }
-cleanup() { remove "$VM"; remove "$SNAP"; rm -rf "$TMP"; }
+verify_snaps() {
+  vmpal list --json | /usr/bin/python3 -c '
+import json, sys
+for v in json.load(sys.stdin)["vms"]:
+    if v["name"].startswith(sys.argv[1]): print(v["name"])' "$SNAP_PREFIX"
+}
+remove_snaps() { local s; for s in $(verify_snaps); do remove "$s"; done; }
+cleanup() { remove "$VM"; remove "$VM2"; remove_snaps; rm -rf "$TMP"; }
 trap cleanup EXIT
 
-# A VMPal that fails the command named in FAIL_CMD, as VMPal does, and runs every other one.
+# A VMPal that fails the commands named in FAIL_CMD (when FAIL_ARG is set, only those whose
+# arguments hold it), as VMPal does, and runs every other one.
 cat >"$TMP/vmpal" <<EOF
 #!/bin/bash
-if [ -n "\${FAIL_CMD:-}" ] && [ "\$2" = "\$FAIL_CMD" ]; then
-  echo "vmpal: injected failure of \$2 (verify-lifecycle.sh)" >&2; exit 1
-fi
+case " \${FAIL_CMD:-} " in *" \$2 "*)
+  case "\$*" in *"\${FAIL_ARG:-}"*)
+    echo "vmpal: injected failure of \$2 (verify-lifecycle.sh)" >&2; exit 1 ;;
+  esac ;;
+esac
 exec "$REAL_VMPAL" "\$@"
 EOF
-chmod +x "$TMP/vmpal"
+# A launchctl that knows no services (launchctl print's exit status for an unknown one).
+mkdir -p "$TMP/bin"
+printf '#!/bin/bash\nexit 113\n' >"$TMP/bin/launchctl"
+chmod +x "$TMP/vmpal" "$TMP/bin/launchctl"
 
 # dispatch <operation> [VAR=value...]: runs a job for $VM; sets $out (its log) and $rc.
 dispatch() {
   local op=$1; shift
   out=$(env ORB_OPERATION="$op" ORB_ID="$VM" ORB_TOKEN=verify-fake-token AMP_URL=http://192.0.2.1 \
-        DEFAULT_GOLDEN="$GOLDEN" VMPAL="$TMP/vmpal" VMPAL_ORBS_LOGS="$TMP/logs" "$@" "$HERE/dispatch.sh" 2>&1)
+        DEFAULT_GOLDEN="$GOLDEN" SNAP_PREFIX="$SNAP_PREFIX" VMPAL="$TMP/vmpal" VMPAL_ORBS_LOGS="$TMP/logs" "$@" "$HERE/dispatch.sh" 2>&1)
   rc=$?
   printf '%s\n' "$out" | sed 's/^/      /'
 }
@@ -185,7 +204,7 @@ snapshot_spawn() {
   check "it used the snapshot" logs "creating from project snapshot $SNAP"
   check "it reaches the internet" online
   remove "$VM"
-  dispatch spawn ORB_SNAPSHOT_ID=vmpal-verify-missing
+  dispatch spawn ORB_SNAPSHOT_ID=missing
   check "spawn with a snapshot this Mac lacks falls back to the golden" exits 0
   check "and says so" logs "isn't on this Mac"
 }
@@ -269,6 +288,89 @@ log_rotation() {
   echo after >&7; exec 7>&-
   check "the big log is kept as provider.log.1" [ "$(stat -f %z "$f.1")" -ge 2000000 ]
   check "the writer carries on at the start of provider.log" [ "$(cat "$f")" = after ]
+}
+
+# A seal that fails saves no snapshot: an unsealed one would carry the thread's token.
+seal_fails() {
+  remove "$SNAP"
+  [ "$(state "$VM")" = running ] || fresh
+  dispatch pause ORB_SNAPSHOT_ID="$SNAP_ID" FAIL_CMD=exec
+  check "a snapshot pause whose seal fails fails" exits 1
+  check "it says why" logs "error: sealing the orb for project snapshot $SNAP failed"
+  check "no snapshot was saved" [ "$(state "$SNAP")" = absent ]
+  check "the orb still runs" is running
+}
+
+bootstrap_fails() {
+  remove "$VM"
+  dispatch spawn FAIL_CMD=exec FAIL_ARG=ORB_TOKEN
+  check "spawn whose bootstrap doesn't start fails" exits 1
+  check "it says what to do" logs "error: Amp's bootstrap didn't start in the orb"
+  check "no orb was left behind" is absent
+}
+
+# A running orb that can't run commands is restarted; one a restart doesn't fix fails the spawn.
+stuck_running() {
+  [ "$(state "$VM")" = running ] || fresh
+  mark
+  dispatch spawn FAIL_CMD=wait
+  check "spawn of a running orb that can't run commands succeeds" exits 0
+  check "it says it restarts it" logs "it runs but can't run commands; restarting it"
+  check "it restarted (marker process gone)" unmarked
+  check "it reaches the internet" online
+  dispatch spawn FAIL_CMD="wait restart"
+  check "spawn of one a restart doesn't fix fails" exits 1
+  check "it says what to do" logs "error: $VM runs but can't run commands, even after a restart"
+  check "the orb is kept" is running
+}
+
+netproxy_down() {
+  remove "$VM"
+  dispatch spawn FAIL_CMD=exec PATH="$TMP/bin:$PATH"
+  check "spawn with netproxy down fails" exits 1
+  check "it says how to start netproxy" logs "error: the orb has no network: vmpal-netproxy isn't running. Start it"
+  check "no orb was left behind" is absent
+  check "the real netproxy still runs" eval 'launchctl print "gui/$(id -u)/com.amcclosky.vmpal-orbs.netproxy" | grep -q "state = running"'
+}
+
+# A golden that isn't shut down can't be cloned. A running test orb stands in for the golden.
+running_golden() {
+  [ "$(state "$VM")" = running ] || fresh
+  dispatch spawn ORB_ID="$VM2" DEFAULT_GOLDEN="$VM"
+  check "spawn from a running golden fails" exits 1
+  check "it says what to do" logs "error: the golden VM $VM isn't shut down (running)"
+  check "no orb was made" [ "$(state "$VM2")" = absent ]
+}
+
+# Snapshots a then b, an orb spawned from a, then a pause that saves c with room for two: b, the least
+# recently used, goes, though a is older.
+prune_snapshots() {
+  remove "$VM"; remove_snaps
+  local s id
+  id="$GOLDEN@$(stat -f %m "$(vmpal info "$GOLDEN" --json | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')/disk.asif")"
+  for s in a b; do
+    vmpal clone "$GOLDEN" --name "$SNAP_PREFIX$s" >/dev/null && printf '%s\n' "$id" >"$LINEAGE/$SNAP_PREFIX$s"
+    sleep 1
+  done
+  dispatch spawn ORB_SNAPSHOT_ID=a
+  check "spawn from the older snapshot succeeds" exits 0
+  check "it used it" logs "creating from project snapshot ${SNAP_PREFIX}a"
+  dispatch pause ORB_SNAPSHOT_ID=c KEEP_SNAPSHOTS=2
+  check "a snapshot pause past KEEP_SNAPSHOTS succeeds" exits 0
+  check "it prunes the least recently used snapshot" logs "pruning least recently used snapshot VM ${SNAP_PREFIX}b"
+  check "b is gone, with its lineage" eval '[ "$(state "${SNAP_PREFIX}b")" = absent ] && [ ! -e "$LINEAGE/${SNAP_PREFIX}b" ]'
+  check "a, older but used since, is kept" [ "$(state "${SNAP_PREFIX}a")" = stopped ]
+  check "c, just saved, is kept" [ "$(state "${SNAP_PREFIX}c")" = stopped ]
+  remove_snaps
+}
+
+delete_fails() {
+  [ "$(state "$VM")" != absent ] || fresh
+  dispatch delete FAIL_CMD=delete
+  check "a delete VMPal refuses fails" exits 1
+  check "it says what to do" logs "error: VMPal couldn't delete $VM"
+  check "the orb is still there" eval '[ "$(state "$VM")" != absent ]'
+  check "its lineage is kept" test -f "$LINEAGE/$VM"
 }
 
 delete() {

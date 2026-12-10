@@ -31,7 +31,7 @@ VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Conten
 HERE=$(cd "$(dirname "$0")" && pwd)
 CONF_DIR=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
 LOCK_DIR="$CONF_DIR/locks"
-SNAP_PREFIX=orb-snap-
+SNAP_PREFIX=${SNAP_PREFIX:-orb-snap-}  # verify-lifecycle.sh sets its own, so its prunes see only its snapshots
 KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-20}
 DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-20261210b}
 ORB_TYPES=${ORB_TYPES:-"$HERE/orb-types"}
@@ -260,23 +260,26 @@ lock_snapshots() {
 }
 unlock_snapshots() { exec 9>&-; }
 
+# Keep the KEEP_SNAPSHOTS most recently used snapshots: a snapshot's lineage file is written when it's
+# saved and touched when an orb spawns from it, so a quiet project's snapshot in use outlives a busy
+# project's superseded ones. A snapshot without a lineage file is stale anyway, and goes first.
 prune_snapshots() {
   vmpal list --json | /usr/bin/python3 -c '
 import json, os, sys
-prefix, keep = sys.argv[1], int(sys.argv[2])
+prefix, keep, lineage = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 vms = []
 for v in json.load(sys.stdin)["vms"]:
     if not v["name"].startswith(prefix):
         continue
     try:
-        created = json.load(open(os.path.join(v["path"], "config.json"))).get("createdAt", "")
-    except Exception:
-        created = ""
-    vms.append((created, v["name"]))
-vms.sort()  # ISO-8601 sorts by time; keep the newest N
+        used = os.path.getmtime(os.path.join(lineage, v["name"]))
+    except OSError:
+        used = 0
+    vms.append((used, v["name"]))
+vms.sort()
 for _, name in vms[:-keep] if len(vms) > keep else []:
-    print(name)' "$SNAP_PREFIX" "$KEEP_SNAPSHOTS" | while read -r old; do
-    log "pruning old snapshot VM $old"
+    print(name)' "$SNAP_PREFIX" "$KEEP_SNAPSHOTS" "$LINEAGE_DIR" | while read -r old; do
+    log "pruning least recently used snapshot VM $old"
     vmpal delete "$old" --force --permanently >/dev/null || true
     rm -f "$LINEAGE_DIR/$old"
   done
@@ -314,6 +317,7 @@ do_spawn() {
       fi
       if [ -n "${ORB_SNAPSHOT_ID:-}" ] && [ "$(vm_state "$snap")" != absent ]; then
         lineage_new=$(lineage "$snap")
+        touch -c "$LINEAGE_DIR/$snap"  # last used now, for prune_snapshots
         base=$snap; log "creating from project snapshot $snap"
       else
         lineage_new=$current

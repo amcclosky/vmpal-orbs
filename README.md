@@ -28,7 +28,7 @@ memory kept across pause and resume.
 | `spawn`, new | Clone, set CPUs and memory for `ORB_TYPE`, start (if this Mac has room), set the hostname, start Amp's `amp-headless-bootstrap.service` with `ORB_TOKEN` |
 | `spawn`, existing | Start it (a suspended VM resumes with its memory), restart the bootstrap |
 | `pause` | `vmpal suspend`: memory and disk kept, processes survive |
-| `pause` with `ORB_SNAPSHOT_ID` | Seal (credentials and machine identity removed), shut down, clone to `orb-snap-<id>`; the newest 20 are kept |
+| `pause` with `ORB_SNAPSHOT_ID` | Seal (credentials and machine identity removed), shut down, clone to `orb-snap-<id>`; the 20 most recently used (saved or spawned from) are kept |
 | `spawn` with `ORB_SNAPSHOT_ID` | Clone from `orb-snap-<id>` instead of the golden |
 | `delete` | `vmpal delete --force --permanently` |
 | `ORB_IMAGE` | Every image maps to the arm64 golden (`DEFAULT_GOLDEN`, or `~/.config/vmpal-orbs/goldens`) |
@@ -49,12 +49,13 @@ memory kept across pause and resume.
 | A snapshot pause of a suspended orb, with no room on this Mac to boot it for sealing | Fails the pause with exit 3 and says why; the orb stays suspended, and Amp retries |
 
 `provider/verify-lifecycle.sh` checks the normal lifecycle and these failures, on VMs of its own
-(`vmpal-verify-*`, deleted at the end) in about 2 minutes: a damaged saved session, a lost network,
+(`vmpal-verify-*`, deleted at the end) in about 3 minutes: a damaged saved session, a lost network,
 a failed suspend, a GPU orb, a missing snapshot, a snapshot pause with no room, another job holding
-the snapshots lock, a missing golden, a failed clone, a spawn that fails after its clone, a nearly
-full disk and log rotation. It never touches other VMs or the real logs. A failed seal, delete or
-bootstrap, a stuck running orb and netproxy being down
-have their error paths but no case. Run it after changing `dispatch.sh` or the golden.
+the snapshots lock, a missing golden, a running golden, a failed clone, a spawn that fails after its
+clone, a nearly full disk, log rotation, a failed seal, bootstrap or delete, a stuck running orb,
+netproxy being down, and pruning the least recently used snapshot. It never touches other VMs, the
+real logs or the real netproxy, and prunes only its own snapshots. Run it after changing
+`dispatch.sh` or the golden.
 
 Every job is idempotent and holds a per-orb lock, so Amp's retries are safe. Measured: a new orb
 spawns in 5 to 6 s, a resume takes about 10 s, a snapshot pause 2 to 3 s, a delete 1 s. Amp allows 5
