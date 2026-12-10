@@ -20,7 +20,7 @@ check "git ls-remote over HTTPS"               git ls-remote https://github.com/
 check "npm registry"                           reach https://registry.npmjs.org/
 check "PyPI"                                   reach https://pypi.org/simple/pip/
 check "Debian mirror"                          reach https://deb.debian.org/debian/dists/trixie/Release
-check "only tap0 is up, at 192.168.127.2"      bash -c 'ip -4 -o addr show scope global | grep -q "tap0 .*192.168.127.2/24" && [ "$(ip -4 -o addr show scope global | wc -l)" = 1 ]'
+check "only tap0 is up, at 192.168.127.2 (besides Docker's bridges)" bash -c 'a=$(ip -4 -o addr show scope global | grep -Ev " (docker[0-9]+|br-[0-9a-f]+) "); echo "$a" | grep -q "tap0 .*192.168.127.2/24" && [ "$(echo "$a" | wc -l)" = 1 ]'
 check "refused: the Mac via VMPal (192.168.64.1)" refused http://192.168.64.1:3283
 check "refused: VMPal local network (192.168.128.1)" refused http://192.168.128.1
 check "refused: LAN router (192.168.2.1)"      refused http://192.168.2.1
