@@ -31,8 +31,11 @@ VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Conten
 HERE=$(cd "$(dirname "$0")" && pwd)
 CONF_DIR=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
 LOCK_DIR="$CONF_DIR/locks"
-SNAP_PREFIX=${SNAP_PREFIX:-orb-snap-}  # verify-lifecycle.sh sets its own, so its prunes see only its snapshots
-KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-20}
+# This provider's pool of project snapshots: run.sh sets one prefix per provider (providers.sh), and
+# verify-lifecycle.sh its own. Jobs use and prune only snapshots with their prefix.
+SNAP_PREFIX=${SNAP_PREFIX:-orb-snap-}
+# Snapshots each pool keeps. About 5 GB each, so two full pools take about 260 GB of this Mac's disk.
+KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-25}
 DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-20261210b}
 ORB_TYPES=${ORB_TYPES:-"$HERE/orb-types"}
 DEFAULT_TYPE=medium
@@ -261,7 +264,7 @@ lock_snapshots() {
 }
 unlock_snapshots() { exec 9>&-; }
 
-# Keep the KEEP_SNAPSHOTS most recently used snapshots: a snapshot's lineage file is written when it's
+# Keep this pool's KEEP_SNAPSHOTS most recently used snapshots: a snapshot's lineage file is written when it's
 # saved and touched when an orb spawns from it, so a quiet project's snapshot in use outlives a busy
 # project's superseded ones. A snapshot without a lineage file is stale anyway, and goes first.
 prune_snapshots() {

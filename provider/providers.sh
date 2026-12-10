@@ -2,8 +2,10 @@
 # launchd agent and log, all sharing dispatch.sh, this Mac's CPU and memory limits, its disk, its
 # project snapshots and netproxy. Sourced by run.sh, status.sh and launchd/install.sh.
 #
-# vmpal-mini, the first, keeps its original token file, agent and log. Each other provider has a
-# local name (letters, digits, . _ -) and its token in providers/<name>.token (mode 600).
+# vmpal-mini, the first, keeps its original token file, agent, log and snapshot names. Each other
+# provider has a local name (letters, digits, . _ -) and its token in providers/<name>.token (mode 600).
+# Each provider keeps its own pool of project snapshots (provider_snap_prefix), so one account's
+# snapshots never evict or serve another's.
 
 PROVIDERS_CONF=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
 
@@ -25,5 +27,10 @@ provider_label() {
 }
 provider_log() {  # file name, in ~/Library/Logs/vmpal-orbs
   if [ "$1" = vmpal-mini ]; then echo provider.log; else echo "provider.$1.log"; fi
+}
+# Its project snapshots' VM name prefix, which dispatch.sh reads as SNAP_PREFIX. "orb-snap." never
+# starts with "orb-snap-", so no pool's prefix holds another's.
+provider_snap_prefix() {
+  if [ "$1" = vmpal-mini ]; then echo orb-snap-; else echo "orb-snap.$1-"; fi
 }
 valid_provider_name() { [[ $1 =~ ^[A-Za-z0-9._-]+$ ]]; }

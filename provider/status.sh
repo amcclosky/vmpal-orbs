@@ -21,7 +21,7 @@ MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
 MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-20}
 LOG_DIR=${VMPAL_ORBS_LOGS:-"$HOME/Library/Logs/vmpal-orbs"}
 NETPROXY_SOCKET=${NETPROXY_SOCKET:-"$HOME/.local/state/vmpal-orbs/net.sock"}
-SNAP_PREFIX=orb-snap-
+KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-25}
 ERROR_LINES=${ERROR_LINES:-5}
 . "$repo/provider/providers.sh"
 providers=$(provider_names)
@@ -80,7 +80,8 @@ else
     if [ "$kind" = ok ]; then ok "$text"; else bad "$text"; fi
   done < <(/usr/bin/python3 -c '
 import json, math, sys
-max_cpus, max_mem, prefix = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+max_cpus, max_mem, keep = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+pools = [a.split("=", 1) for a in sys.argv[4:]]  # name=snapshot prefix, one per provider
 vms = json.loads(sys.stdin.read())["vms"]
 running = [v for v in vms if v["state"] not in ("stopped", "suspended")]
 cpus = sum(v["cpuCount"] for v in running)
@@ -94,11 +95,12 @@ n = {s: sum(v["state"] == s for v in orbs) for s in ("running", "suspended", "st
 other = len(orbs) - sum(n.values())
 print("ok", "orbs: %d running, %d suspended, %d shut down" % (n["running"], n["suspended"], n["stopped"])
       + (", %d starting or stopping" % other if other else ""))
-print("ok", "project snapshots: %d" % sum(v["name"].startswith(prefix) for v in vms))
+print("ok", "project snapshots: " + (", ".join("%s %d" % (n, sum(v["name"].startswith(p) for v in vms)) for n, p in pools) or "none")
+      + " (each keeps " + keep + ")")
 for v in vms:
     if v.get("problem"):
         print("bad", "%s: %s" % (v["name"], v["problem"]))
-' "$MAX_ORB_CPUS" "$MAX_ORB_MEMORY_GB" "$SNAP_PREFIX" <<<"$vms")
+' "$MAX_ORB_CPUS" "$MAX_ORB_MEMORY_GB" "$KEEP_SNAPSHOTS" $(for p in $providers; do echo "$p=$(provider_snap_prefix "$p")"; done) <<<"$vms")
 fi
 
 echo
@@ -107,7 +109,7 @@ free=$(df -Pk "$HOME" | awk 'NR==2 {print int($4 / 1048576)}')
 if [ "$free" -ge "$MIN_FREE_DISK_GB" ]; then
   ok "$free GB free (keeps $MIN_FREE_DISK_GB)"
 else
-  bad "$free GB free, under the $MIN_FREE_DISK_GB GB it keeps: no new orb starts. Delete orbs of finished threads, or old $SNAP_PREFIX* VMs"
+  bad "$free GB free, under the $MIN_FREE_DISK_GB GB it keeps: no new orb starts. Delete orbs of finished threads, or old orb-snap* VMs"
 fi
 
 echo

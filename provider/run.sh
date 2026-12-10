@@ -15,6 +15,8 @@ valid_provider_name "$name" || { echo "run.sh: odd provider name: $name" >&2; ex
 
 export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-20261210b}
+SNAP_PREFIX=$(provider_snap_prefix "$name")
+export SNAP_PREFIX
 
 AMP_ORB_PROVIDER_TOKEN=$(<"$(provider_token_file "$name")")
 export AMP_ORB_PROVIDER_TOKEN

@@ -28,7 +28,7 @@ memory kept across pause and resume.
 | `spawn`, new | Clone, set CPUs and memory for `ORB_TYPE`, start (if this Mac has room), set the hostname, start Amp's `amp-headless-bootstrap.service` with `ORB_TOKEN` |
 | `spawn`, existing | Start it (a suspended VM resumes with its memory), restart the bootstrap |
 | `pause` | `vmpal suspend`: memory and disk kept, processes survive |
-| `pause` with `ORB_SNAPSHOT_ID` | Seal (credentials and machine identity removed), shut down, clone to `orb-snap-<id>`; the 20 most recently used (saved or spawned from) are kept |
+| `pause` with `ORB_SNAPSHOT_ID` | Seal (credentials and machine identity removed), shut down, clone to `orb-snap-<id>` (`orb-snap.<name>-<id>` for another provider); each provider keeps its 25 most recently used (saved or spawned from) |
 | `spawn` with `ORB_SNAPSHOT_ID` | Clone from `orb-snap-<id>` instead of the golden |
 | `delete` | `vmpal delete --force --permanently` |
 | `ORB_IMAGE` | Every image maps to the arm64 golden (`DEFAULT_GOLDEN`, or `~/.config/vmpal-orbs/goldens`) |
@@ -53,7 +53,8 @@ memory kept across pause and resume.
 a failed suspend, a GPU orb, a missing snapshot, a snapshot pause with no room, another job holding
 the snapshots lock, a missing golden, a running golden, a failed clone, a spawn that fails after its
 clone, a nearly full disk, log rotation, a failed seal, bootstrap or delete, a stuck running orb,
-netproxy being down, and pruning the least recently used snapshot. It never touches other VMs, the
+netproxy being down, pruning the least recently used snapshot, two providers' separate snapshot
+pools, and the 25-snapshot default. It never touches other VMs, the
 real logs or the real netproxy, and prunes only its own snapshots. Run it after changing
 `dispatch.sh` or the golden.
 
@@ -137,16 +138,19 @@ This Mac serves several Amp orb providers at once, such as the personal vmpal-mi
 another account or workspace: one `amp orb provider` per provider token, each its own launchd agent
 and log (`provider/providers.sh`). vmpal-mini keeps the paths it had before there were others.
 
-| Provider | Token (mode 600) | launchd agent | Log |
-|---|---|---|---|
-| vmpal-mini | `~/.config/vmpal-orbs/provider-token` | `com.amcclosky.vmpal-orbs.provider` | `provider.log` |
-| `<name>` | `~/.config/vmpal-orbs/providers/<name>.token` | `com.amcclosky.vmpal-orbs.provider.<name>` | `provider.<name>.log` |
+| Provider | Token (mode 600) | launchd agent | Log | Project snapshots |
+|---|---|---|---|---|
+| vmpal-mini | `~/.config/vmpal-orbs/provider-token` | `com.amcclosky.vmpal-orbs.provider` | `provider.log` | `orb-snap-<id>` |
+| `<name>` | `~/.config/vmpal-orbs/providers/<name>.token` | `com.amcclosky.vmpal-orbs.provider.<name>` | `provider.<name>.log` | `orb-snap.<name>-<id>` |
+
+Each provider has its own pool of project snapshots and keeps its 25 most recently used
+(`KEEP_SNAPSHOTS`), so one account's snapshots never evict, or serve, another's. A snapshot takes
+about 5 GB, so two full pools take about 260 GB of this Mac's 926 GB disk (648 GB free when this was
+set), well clear of the disk guard. Orbs are named after their thread, so two providers' orbs never
+share a name, a lock or a lineage file.
 
 They share everything else, because it belongs to this Mac: `dispatch.sh`, the golden, the CPU and
-memory limits (every running VM counts, whichever provider started it), the disk guard, netproxy,
-and the 20 most recently used project snapshots. Orbs are named after their thread and snapshots
-after Amp's snapshot ID, which holds the project's ID, so two providers' orbs never share a name, a
-lock or a lineage file, and a thread starts only from a snapshot of its own project.
+memory limits (every running VM counts, whichever provider started it), the disk guard and netproxy.
 
 To add one, named `<name>` here:
 

@@ -19,6 +19,7 @@ GOLDEN=${DEFAULT_GOLDEN:-$(sed -n 's/^export DEFAULT_GOLDEN=\${DEFAULT_GOLDEN:-\
 VM=vmpal-verify-orb
 VM2=vmpal-verify-orb2
 SNAP_PREFIX=orb-snap-vmpal-verify-
+OTHER_PREFIX=orb-snap.vmpal-verify-  # another provider's pool, as providers.sh names them
 SNAP_ID=snap
 SNAP=$SNAP_PREFIX$SNAP_ID
 VMDIR="$HOME/Library/Application Support/VMPal/Virtual Machines"
@@ -28,7 +29,8 @@ TMP=$(mktemp -d)
 CASES=(fresh_spawn suspend_resume idempotent damaged_session lost_network suspend_fails
        gpu_suspend snapshot_no_room snapshot_pause snapshot_spawn snapshot_lock stale_snapshot missing_golden
        clone_fails late_failure unknown_type no_room disk_full log_rotation seal_fails bootstrap_fails
-       stuck_running netproxy_down running_golden prune_snapshots delete_fails delete)
+       stuck_running netproxy_down running_golden prune_snapshots separate_pools snapshot_limit
+       delete_fails delete)
 passed=0; failed=()
 
 vmpal() { "$REAL_VMPAL" --cli "$@"; }
@@ -39,7 +41,7 @@ verify_snaps() {
   vmpal list --json | /usr/bin/python3 -c '
 import json, sys
 for v in json.load(sys.stdin)["vms"]:
-    if v["name"].startswith(sys.argv[1]): print(v["name"])' "$SNAP_PREFIX"
+    if v["name"].startswith(tuple(sys.argv[1:])): print(v["name"])' "${@:-$SNAP_PREFIX}" "${@:-$OTHER_PREFIX}"
 }
 remove_snaps() { local s; for s in $(verify_snaps); do remove "$s"; done; }
 cleanup() { remove "$VM"; remove "$VM2"; remove_snaps; rm -rf "$TMP"; }
@@ -350,12 +352,7 @@ running_golden() {
 # recently used, goes, though a is older.
 prune_snapshots() {
   remove "$VM"; remove_snaps
-  local s id
-  id="$GOLDEN@$(stat -f %m "$(vmpal info "$GOLDEN" --json | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')/disk.asif")"
-  for s in a b; do
-    vmpal clone "$GOLDEN" --name "$SNAP_PREFIX$s" >/dev/null && printf '%s\n' "$id" >"$LINEAGE/$SNAP_PREFIX$s"
-    sleep 1
-  done
+  make_snap "$SNAP_PREFIX" a; sleep 1; make_snap "$SNAP_PREFIX" b
   dispatch spawn ORB_SNAPSHOT_ID=a
   check "spawn from the older snapshot succeeds" exits 0
   check "it used it" logs "creating from project snapshot ${SNAP_PREFIX}a"
@@ -365,6 +362,47 @@ prune_snapshots() {
   check "b is gone, with its lineage" eval '[ "$(state "${SNAP_PREFIX}b")" = absent ] && [ ! -e "$LINEAGE/${SNAP_PREFIX}b" ]'
   check "a, older but used since, is kept" [ "$(state "${SNAP_PREFIX}a")" = stopped ]
   check "c, just saved, is kept" [ "$(state "${SNAP_PREFIX}c")" = stopped ]
+  remove_snaps
+}
+
+# A snapshot of the current golden, as a job would have saved it: make_snap <pool prefix> <id>.
+make_snap() {
+  local id="$GOLDEN@$(stat -f %m "$(vmpal info "$GOLDEN" --json | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')/disk.asif")"
+  vmpal clone "$GOLDEN" --name "$1$2" >/dev/null && printf '%s\n' "$id" >"$LINEAGE/$1$2"
+}
+
+# Two providers' pools: a job neither boots nor prunes the other pool's snapshots, even the least
+# recently used ones, and the other provider's job boots its own.
+separate_pools() {
+  remove "$VM"; remove_snaps
+  make_snap "$OTHER_PREFIX" a; make_snap "$OTHER_PREFIX" b; make_snap "$SNAP_PREFIX" a
+  dispatch spawn ORB_SNAPSHOT_ID=b
+  check "spawn finds no b in its own pool" logs "project snapshot ${SNAP_PREFIX}b isn't on this Mac"
+  check "and starts from the golden" logs "creating from golden $GOLDEN"
+  dispatch pause ORB_SNAPSHOT_ID=c KEEP_SNAPSHOTS=1
+  check "a snapshot pause past KEEP_SNAPSHOTS succeeds" exits 0
+  check "it prunes its own pool's a" logs "pruning least recently used snapshot VM ${SNAP_PREFIX}a"
+  check "it prunes nothing of the other pool" not_logs "pruning least recently used snapshot VM $OTHER_PREFIX"
+  check "the other pool's a and b, used less recently, are kept" \
+    eval '[ "$(state "${OTHER_PREFIX}a")" = stopped ] && [ "$(state "${OTHER_PREFIX}b")" = stopped ]'
+  remove "$VM"
+  dispatch spawn ORB_SNAPSHOT_ID=b SNAP_PREFIX="$OTHER_PREFIX"
+  check "the other provider spawns from its own b" logs "creating from project snapshot ${OTHER_PREFIX}b"
+  remove "$VM"; remove_snaps
+}
+
+# A pool keeps 25 by default: with 25 saved, saving one more prunes the least recently used only.
+snapshot_limit() {
+  remove_snaps
+  local i
+  for i in $(seq -w 1 25); do make_snap "$SNAP_PREFIX" "old$i"; done
+  [ "$(state "$VM")" = running ] || fresh
+  dispatch pause ORB_SNAPSHOT_ID=new
+  check "a snapshot pause with a full pool succeeds" exits 0
+  check "it prunes the least recently used, old01" logs "pruning least recently used snapshot VM ${SNAP_PREFIX}old01"
+  check "and only that one" [ "$(grep -c 'pruning least recently used' <<<"$out")" = 1 ]
+  check "25 remain, the new one among them" \
+    eval '[ "$(verify_snaps "$SNAP_PREFIX" | grep -c .)" = 25 ] && [ "$(state "${SNAP_PREFIX}new")" = stopped ]'
   remove_snaps
 }
 
