@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The orbs' only network (netproxy/). launchd/install.sh fills in the repo and home paths. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amcclosky.vmpal-orbs.netproxy</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@REPO@/netproxy/bin/vmpal-netproxy</string>
+		<string>-socket</string>
+		<string>@HOME@/.local/state/vmpal-orbs/net.sock</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>65536</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>@HOME@/Library/Logs/vmpal-orbs/netproxy.log</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/vmpal-orbs/netproxy.log</string>
+</dict>
+</plist>

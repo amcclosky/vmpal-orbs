@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Amp orb provider (provider/run.sh). launchd/install.sh fills in the repo and home paths. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amcclosky.vmpal-orbs.provider</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@REPO@/provider/run.sh</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>@HOME@/Library/Logs/vmpal-orbs/provider.log</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/vmpal-orbs/provider.log</string>
+</dict>
+</plist>

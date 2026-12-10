@@ -10,9 +10,11 @@
 // goes to a public resolver, never to this Mac's own, which would answer tailnet and LAN names.
 //
 //	vmpal-netproxy -socket ~/.local/state/vmpal-orbs/net.sock [-dns 8.8.8.8:53] [-log-allowed]
+//	               [-max-flows 512] [-max-flows-total 2048]
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -36,6 +38,7 @@ import (
 	"github.com/containers/gvisor-tap-vsock/pkg/services/forwarder"
 	"github.com/containers/gvisor-tap-vsock/pkg/tap"
 	"github.com/containers/gvisor-tap-vsock/pkg/types"
+	"github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -62,15 +65,22 @@ const (
 var (
 	dnsUpstream = flag.String("dns", "8.8.8.8:53", "resolver for the orbs' DNS (queries to the gateway)")
 	logAllowed  = flag.Bool("log-allowed", false, "log every connection an orb makes, not only refused ones")
-	maxFlows    = flag.Int("max-flows", 1024, "open TCP connections and UDP sessions per orb")
+	maxFlows    = flag.Int("max-flows", 512, "open TCP connections and UDP sessions per orb")
+	maxTotal    = flag.Int("max-flows-total", 2048, "open TCP connections and UDP sessions of all orbs together")
 	gateway     = tcpip.AddrFrom4Slice(net.ParseIP(gatewayIP).To4())
 	nextID      atomic.Int64
+	allFlows    chan struct{} // -max-flows-total
 )
+
+// tcpBuffer bounds each TCP flow's send and receive buffers in the orb's stack (gVisor's default is
+// 1 MiB each), so a guest holding its flows open pins at most about 2 x 256 KiB x max-flows.
+const tcpBuffer = 256 << 10
 
 // orb is one VM's connection and network.
 type orb struct {
 	name  string // the VMPal VM, such as amp-01a25e54-…, from the process that connected
 	flows chan struct{}
+	ctx   context.Context // done when the orb disconnects
 
 	mu         sync.Mutex
 	logged     int // refusals logged this minute
@@ -78,7 +88,9 @@ type orb struct {
 	window     time.Time
 }
 
-func (o *orb) logf(format string, a ...any) { log.Printf("%s: "+format, append([]any{o.name}, a...)...) }
+func (o *orb) logf(format string, a ...any) {
+	log.Printf("%s: "+format, append([]any{o.name}, a...)...)
+}
 
 // refused logs at most 20 refusals a minute per orb, then a count, so a scan can't flood the log.
 func (o *orb) refused(proto, dst, why string) {
@@ -105,7 +117,7 @@ func (o *orb) target(proto string, addr tcpip.Address, port uint16) string {
 	}
 	ip, _ := netip.AddrFromSlice(addr.AsSlice())
 	dst := net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
-	if !allowed(ip, hostAddrs()) {
+	if !allowed(ip, nil) || !allowed(ip, hostAddrs()) { // the cheap check first: a flood is mostly refusals
 		o.refused(proto, dst, "not a public address")
 		return ""
 	}
@@ -115,18 +127,25 @@ func (o *orb) target(proto string, addr tcpip.Address, port uint16) string {
 	return dst
 }
 
-// takeFlow reserves one of the orb's flows; false when it has max-flows open.
+// takeFlow reserves one of the orb's flows and one of all orbs' flows; false when either is used up.
 func (o *orb) takeFlow(proto, dst string) bool {
 	select {
 	case o.flows <- struct{}{}:
-		return true
 	default:
 		o.refused(proto, dst, fmt.Sprintf("%d flows already open", cap(o.flows)))
 		return false
 	}
+	select {
+	case allFlows <- struct{}{}:
+		return true
+	default:
+		<-o.flows
+		o.refused(proto, dst, fmt.Sprintf("all orbs have %d flows open", cap(allFlows)))
+		return false
+	}
 }
 
-func (o *orb) dropFlow() { <-o.flows }
+func (o *orb) dropFlow() { <-allFlows; <-o.flows }
 
 func pipe(a, b net.Conn) {
 	done := make(chan struct{}, 2)
@@ -159,19 +178,20 @@ func (u idleUDP) WriteTo(b []byte, a net.Addr) (int, error) {
 func (u idleUDP) SetReadDeadline(t time.Time) error { return u.c.SetReadDeadline(t) }
 func (u idleUDP) Close() error                      { return u.c.Close() }
 
-// network builds the orb's own stack, DHCP server and forwarders, connected to sw.
-func (o *orb) network(sw *tap.Switch) (*stack.Stack, error) {
-	link, err := tap.NewLinkEndpoint(false, mtu, gatewayMAC, gatewayIP, nil)
-	if err != nil {
-		return nil, err
-	}
-	link.Connect(sw)
-	sw.Connect(link)
-
+// network builds the orb's own stack, DHCP server and forwarders on link.
+func (o *orb) network(link *tap.LinkEndpoint) (*stack.Stack, error) {
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4},
 	})
+	sendBuf := tcpip.TCPSendBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: tcpBuffer, Max: tcpBuffer}
+	recvBuf := tcpip.TCPReceiveBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: tcpBuffer, Max: tcpBuffer}
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sendBuf); err != nil {
+		return nil, fmt.Errorf("TCP send buffer: %s", err)
+	}
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &recvBuf); err != nil {
+		return nil, fmt.Errorf("TCP receive buffer: %s", err)
+	}
 	if err := s.CreateNIC(1, link); err != nil {
 		return nil, fmt.Errorf("NIC: %s", err)
 	}
@@ -189,7 +209,7 @@ func (o *orb) network(sw *tap.Switch) (*stack.Stack, error) {
 	sub, _ := tcpip.NewSubnet(tcpip.AddrFromSlice(n.IP), tcpip.MaskFromBytes(n.Mask))
 	s.SetRouteTable([]tcpip.Route{{Destination: sub, NIC: 1}})
 
-	tcpFwd := tcp.NewForwarder(s, 0, 128, func(r *tcp.ForwarderRequest) {
+	tcpFwd := tcp.NewForwarder(s, tcpBuffer, 128, func(r *tcp.ForwarderRequest) {
 		id := r.ID()
 		dst := o.target("tcp", id.LocalAddress, id.LocalPort)
 		if dst == "" || !o.takeFlow("tcp", dst) {
@@ -197,11 +217,14 @@ func (o *orb) network(sw *tap.Switch) (*stack.Stack, error) {
 			return
 		}
 		defer o.dropFlow()
-		out, err := net.DialTimeout("tcp", dst, 30*time.Second)
+		d := net.Dialer{Timeout: 30 * time.Second}
+		out, err := d.DialContext(o.ctx, "tcp", dst)
 		if err != nil {
 			r.Complete(true)
 			return
 		}
+		// A server that never closes would otherwise keep this socket after the orb has gone.
+		defer context.AfterFunc(o.ctx, func() { out.Close() })()
 		var wq waiter.Queue
 		ep, terr := r.CreateEndpoint(&wq)
 		r.Complete(false)
@@ -276,17 +299,29 @@ func peerVM(c net.Conn) string {
 	return "pid " + strconv.Itoa(pid)
 }
 
-func serveOrb(conn net.Conn) {
-	o := &orb{name: fmt.Sprintf("%s#%d", peerVM(conn), nextID.Add(1)), flows: make(chan struct{}, *maxFlows)}
-	sw := tap.NewSwitch(false)
-	s, err := o.network(sw)
+func serveOrb(conn net.Conn, r *bufio.Reader) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	o := &orb{name: fmt.Sprintf("%s#%d", peerVM(conn), nextID.Add(1)), flows: make(chan struct{}, *maxFlows), ctx: ctx}
+	link, err := tap.NewLinkEndpoint(false, mtu, gatewayMAC, gatewayIP, nil)
+	if err != nil {
+		o.logf("can't make its link: %v", err)
+		return
+	}
+	w, err := newWire(conn, r, link)
+	if err != nil {
+		o.logf("can't make its wire: %v", err)
+		return
+	}
+	link.Connect(w)
+	s, err := o.network(link)
 	if err != nil {
 		o.logf("can't make its network: %v", err)
 		return
 	}
 	defer s.Destroy()
 	o.logf("connected")
-	err = sw.Accept(context.Background(), conn, types.HyperKitProtocol)
+	err = w.run()
 	o.logf("disconnected (%v)", err)
 }
 
@@ -297,6 +332,10 @@ func main() {
 		log.Fatal("-socket is required")
 	}
 	log.SetFlags(log.LstdFlags)
+	// gvisor-tap-vsock logs through logrus, at Error for every failed UDP datagram: unthrottled, so a
+	// guest could fill the log. This program's own log (with its rate limit) says what matters.
+	logrus.SetLevel(logrus.FatalLevel)
+	allFlows = make(chan struct{}, *maxTotal)
 
 	if err := os.MkdirAll(filepath.Dir(*sock), 0o700); err != nil {
 		log.Fatal(err)
@@ -318,7 +357,7 @@ func main() {
 		}
 		defer conn.Close()
 		_ = rw.Flush()
-		serveOrb(conn)
+		serveOrb(conn, rw.Reader)
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
@@ -331,6 +370,6 @@ func main() {
 		os.Exit(0)
 	}()
 
-	log.Printf("listening on %s; DNS to %s; %d flows per orb", *sock, *dnsUpstream, *maxFlows)
+	log.Printf("listening on %s; DNS to %s; %d flows per orb, %d in all", *sock, *dnsUpstream, *maxFlows, *maxTotal)
 	log.Fatal(srv.Serve(ln))
 }

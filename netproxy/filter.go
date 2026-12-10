@@ -3,6 +3,8 @@ package main
 import (
 	"net"
 	"net/netip"
+	"sync"
+	"time"
 )
 
 // blocked is every IPv4 range an orb must not reach: this Mac, its LAN, Tailscale, link-local
@@ -52,9 +54,24 @@ func allowed(ip netip.Addr, own []netip.Addr) bool {
 	return true
 }
 
-// hostAddrs lists this Mac's interface addresses, read again for each connection because they
-// change as the Mac moves between networks.
+var hostCache struct {
+	sync.Mutex
+	at    time.Time
+	addrs []netip.Addr
+}
+
+// hostAddrs lists this Mac's interface addresses, read again every 5 s because they change as the
+// Mac moves between networks.
 func hostAddrs() []netip.Addr {
+	hostCache.Lock()
+	defer hostCache.Unlock()
+	if time.Since(hostCache.at) > 5*time.Second {
+		hostCache.addrs, hostCache.at = readHostAddrs(), time.Now()
+	}
+	return hostCache.addrs
+}
+
+func readHostAddrs() []netip.Addr {
 	addrs, _ := net.InterfaceAddrs()
 	out := make([]netip.Addr, 0, len(addrs))
 	for _, a := range addrs {

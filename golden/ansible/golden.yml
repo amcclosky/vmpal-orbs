@@ -1,20 +1,20 @@
-# Turn a fresh VMPal OS (Debian 13) VM, made with the account `user`, into an Amp orb golden VM.
-# Option B: Debian 13 packages and upstream releases, following Amp's orb image step by step, with only
+# Turn a fresh VMPal OS (Debian 13) VM, made with the account `user`, into an Amp orb golden VM:
+# Debian 13 packages and upstream releases, following Amp's orb image step by step, with only
 # Amp's own pieces (upstream/rootfs, upstream/amp-wayland.tar.gz, install-tools.sh) taken from the image.
 #
 # Runs inside the VM as root, against itself:
-#   ansible-playbook -c local -i localhost, ansible/golden.yml        (build-golden-b.sh does this)
-# Tags: base (apt: just the packages), python, tools, docker, desktop, amp, vmpal, orb, trim, disk, checks.
-# Re-running is safe. Tag disk needs one restart, which build-golden-b.sh does.
+#   ansible-playbook -c local -i localhost, ansible/golden.yml        (golden/build.sh does this)
+# Tags: base (apt: just the packages), python, tools, docker, desktop, amp, vmpal, net, orb, trim, disk, checks.
+# Re-running is safe. Tag disk needs one restart, which golden/build.sh does.
 #
 # Step numbers ("img 31") are lines of upstream/history.txt, the image's build steps in order.
-- name: Amp orb golden VM (option B)
+- name: Amp orb golden VM
   hosts: localhost
   connection: local
   become: false            # already root; tasks that run as `user` say so
   gather_facts: true
   vars:
-    src: "{{ playbook_dir }}/.."                     # the golden-b folder copied into the VM
+    src: "{{ playbook_dir }}/.."                     # the golden folder build.sh copies into the VM
     up: "{{ src }}/upstream"
     recipe: "{{ lookup('file', up + '/recipe.json') | from_json }}"
     orb_user: user
@@ -60,7 +60,7 @@
     apt_purge: [xdg-user-dirs]
 
     # Disk (tag disk): the root partition is shrunk to VMPal's disk limit minus this headroom, at one
-    # restart (build-golden-b.sh passes disk_limit_gb and restarts the VM). 0 leaves the disk alone.
+    # restart (build.sh passes disk_limit_gb and restarts the VM). 0 leaves the disk alone.
     disk_limit_gb: 0
     disk_headroom_mb: 1024
     disk_after_reboot: false
@@ -476,12 +476,47 @@
 
         - name: seal-identity, run before the golden VM or a project snapshot is cloned
           ansible.builtin.copy:
-            src: "{{ src }}/seal-identity.sh"
+            src: files/seal-identity
             dest: /usr/local/sbin/seal-identity
             mode: "0755"
 
+    # ---------------------------------------------------------------- net: the orb's network
+    - name: Network over vsock to vmpal-netproxy (docs/network.md)
+      tags: [net]
+      block:
+        # build.sh switches VMPal's network card off at the end and adds the vsock forward, so the
+        # build itself still downloads over VMPal's network. Until then gvforwarder only retries.
+        - name: gvforwarder (gvisor-tap-vsock cmd/vm, built by netproxy/build.sh)
+          ansible.builtin.copy:
+            src: "{{ src }}/bin/gvforwarder"
+            dest: /usr/local/sbin/gvforwarder
+            mode: "0755"
+
+        - name: Folder for the wait-online drop-in
+          ansible.builtin.file: { path: /etc/systemd/system/systemd-networkd-wait-online.service.d, state: directory, mode: "0755" }
+
+        - name: Its unit, tap0's DHCP, and a wait-online that waits for tap0 only
+          ansible.builtin.copy:
+            src: "files/net/{{ item.src }}"
+            dest: "{{ item.dest }}"
+            mode: "0644"
+          loop:
+            - { src: gvforwarder.service, dest: /etc/systemd/system/gvforwarder.service }
+            - { src: 30-tap0.network, dest: /etc/systemd/network/30-tap0.network }
+            - { src: wait-online-tap0.conf, dest: /etc/systemd/system/systemd-networkd-wait-online.service.d/tap0.conf }
+
+        - name: The prototype's names, from an older VM
+          ansible.builtin.file: { path: "{{ item }}", state: absent }
+          loop: [/etc/systemd/network/30-gv-tap0.network, /usr/local/sbin/dhclient]
+
+        - name: Enable it (it starts at the next boot, once the vsock forward exists)
+          ansible.builtin.systemd_service:
+            name: gvforwarder.service
+            enabled: true
+            daemon_reload: true
+
     # ---------------------------------------------------------------- orb: closer to Amp-hosted orbs
-    - name: Smaller differences from Amp-hosted orbs (compare/FINDINGS.md)
+    - name: Smaller differences from Amp-hosted orbs (docs/hosted-comparison.md)
       tags: [orb]
       block:
         - name: /tmp on the root disk, as on hosted orbs (Debian 13 mounts a tmpfs that counts against memory)
@@ -528,7 +563,7 @@
         - name: Keep what orbs use; purge the rest
           ansible.builtin.shell: |
             set -eu
-            # ansible-core and python3-apt (its apt module) run this play; build-golden-b.sh purges them afterwards.
+            # ansible-core and python3-apt (its apt module) run this play; build.sh purges them afterwards.
             keep=$(for p in {{ (apt_resolved.stdout_lines + docker_packages + ['git', 'ansible-core', 'python3-apt'] + apt_keep_system + apt_keep_like_hosted) | unique | map('quote') | join(' ') }}; do
                      dpkg-query -W -f='${db:Status-Abbrev}\n' "$p" 2>/dev/null | grep -q '^ii' && echo "$p"; done)
             base=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Priority}\n' | awk '$1=="ii" && ($3=="required" || $3=="important") {print $2}')
@@ -618,7 +653,7 @@
                 - { src: files/shrink-root-hook, dest: /etc/initramfs-tools/hooks/amp-orb-shrink-root }
                 - { src: files/shrink-root-premount, dest: /etc/initramfs-tools/scripts/local-premount/amp-orb-shrink-root }
 
-            - name: Rebuild the initramfs and ask for a restart (build-golden-b.sh restarts the VM)
+            - name: Rebuild the initramfs and ask for a restart (build.sh restarts the VM)
               ansible.builtin.shell: |
                 set -e
                 update-initramfs -u >/dev/null

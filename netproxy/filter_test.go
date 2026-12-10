@@ -21,9 +21,9 @@ func TestAllowed(t *testing.T) {
 		{"192.167.255.255", true},
 		{"192.169.0.0", true},
 
-		{"203.0.114.7", false}, // the Mac's own public address
-		{"192.168.2.1", false}, // LAN router
-		{"192.168.64.1", false}, // VMPal's shared network
+		{"203.0.114.7", false},   // the Mac's own public address
+		{"192.168.2.1", false},   // LAN router
+		{"192.168.64.1", false},  // VMPal's shared network
 		{"192.168.127.1", false}, // this proxy's gateway
 		{"10.0.0.1", false},
 		{"172.16.0.1", false},

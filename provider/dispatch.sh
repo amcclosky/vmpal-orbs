@@ -2,7 +2,7 @@
 # Amp self-hosted orb provider dispatch program for VMPal full VMs (macOS host, Apple silicon).
 #
 #   AMP_ORB_PROVIDER_TOKEN=$(cat ~/.config/vmpal-orbs/provider-token) \
-#     amp orb provider /Users/<you>/scratch/vmpal-orbs/dispatch.sh
+#     amp orb provider <repo>/provider/dispatch.sh    (launchd/install.sh runs it via provider/run.sh)
 #
 # Contract (https://ampcode.com/docs/orbs/self-hosted): one run per job, job in env vars:
 #   ORB_OPERATION spawn|pause|delete, ORB_ID, ORB_IMAGE, ORB_SNAPSHOT_ID, ORB_TYPE, ORB_TOKEN, AMP_URL
@@ -11,7 +11,7 @@
 #
 # Mapping onto VMPal:
 #   orb                -> a VM named $ORB_ID, an APFS clone of a golden VM (or of a snapshot VM)
-#   ORB_IMAGE          -> a golden VM built for that image (golden-b/build-golden-b.sh), see golden_for_image
+#   ORB_IMAGE          -> a golden VM built for that image (golden/build.sh), see golden_for_image
 #   ORB_SNAPSHOT_ID    -> a shut-down VM named orb-snap-<id> (APFS clone, ~0 bytes until it diverges)
 #   pause (no snap)    -> vmpal suspend: memory AND disk kept, processes survive
 #   pause (snap)       -> stop bootstrap + scrub token, shut down, clone to orb-snap-<id>

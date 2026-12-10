@@ -1,0 +1,17 @@
+# The orb's only network: tap0's Ethernet frames over vsock port 1024 to vmpal-netproxy on the Mac
+# (VMPal's network card is off; the VM's --vsock-forward 1024:<socket>:to-mac relays the port).
+[Unit]
+Description=Network over vsock to vmpal-netproxy
+Before=network-online.target
+Wants=network-online.target
+[Service]
+ExecStartPre=-/usr/sbin/ip tuntap add dev tap0 mode tap
+ExecStartPre=/usr/sbin/ip link set tap0 address 5a:94:ef:e4:0c:ee mtu 1500 up
+# -preexisting: systemd-networkd configures tap0 (30-tap0.network); gvforwarder only moves frames,
+# and redials every second when the proxy restarts.
+ExecStart=/usr/local/sbin/gvforwarder -preexisting -iface tap0 -mtu 1500 -stop-if-exist ""
+Restart=always
+RestartSec=2
+StartLimitIntervalSec=0
+[Install]
+WantedBy=multi-user.target
