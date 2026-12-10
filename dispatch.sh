@@ -24,7 +24,7 @@ CONF_DIR=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
 LOCK_DIR="$CONF_DIR/locks"
 SNAP_PREFIX=orb-snap-
 KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-20}
-DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-b}
+DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-b-new}
 mkdir -p "$LOCK_DIR"
 
 log() { printf '[vmpal-orbs %s %s] %s\n' "${ORB_OPERATION:-?}" "${ORB_ID:-?}" "$*" >&2; }

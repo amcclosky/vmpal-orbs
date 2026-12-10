@@ -5,8 +5,8 @@ following Amp's orb image step by step. Only Amp's own pieces come from the imag
 from its registry layer by layer, without Docker.
 
 **Status: rebuilt and tested (2026-12-10) as the VM `orb-golden-b-new`**, with the changes below that
-match Amp-hosted orbs more closely; `orb-golden-b` (2026-12-09) is still the provider's golden until
-it's switched. The build passes Amp's own smoke test, and a second run changes nothing. Real vmpal-mini
+match Amp-hosted orbs more closely; it is the provider's golden, and `orb-golden-b` (2026-12-09) is
+kept as the fallback. The build passes Amp's own smoke test, and a second run changes nothing. Real vmpal-mini
 threads on clones of it ran: git 2.53, Node 26.13.1, Python 3.11.6, Docker, the Desktop with
 Chromium installed at first start and driven by agent-browser, Terminal's websocat, ssh and tmux,
 `.agents/setup` and a project snapshot, a portal, and every check in `amp-validate-workload-cgroups`

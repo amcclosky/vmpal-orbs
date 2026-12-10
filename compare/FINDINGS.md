@@ -52,7 +52,8 @@ memory, `T-01a25e49-e0db-74ea-abd2-f444e66a2cd0` Desktop, `T-01a25cbc-1655-748f-
   folders and settings in user's home. B's remaining extras are what a VM boots with (kernel,
   grub/shim, initramfs, udev, systemd-resolved, locales), Debian's important-priority tools (cron,
   logrotate, nano, ifupdown), and rsync, acl and Docker's buildx and compose plugins, which B adds.
-  Hosted's extras are its newer template's (chrony, socat, Python 3.13 packages, fonts).
+  Hosted's extras are its newer template's (chrony, socat, Python 3.13 packages). B now also installs
+  hosted's `fonts-noto-cjk`, `fonts-noto-color-emoji` and `fonts-freefont-ttf` (824 packages).
 - Environment: B sets `AMP_DIRECT_DESKTOP_HOST`/`AMP_DIRECT_TERMINAL_HOST` (Amp's, for self-hosted
   orbs) and `MEMORY_PRESSURE_*` (Debian 13's systemd); hosted sets `XDG_RUNTIME_DIR` (its newer
   template's profile.d). **Fixed 2026-12-10**: `/usr/share/gnome` is gone from XDG_DATA_DIRS (it came

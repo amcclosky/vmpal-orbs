@@ -31,7 +31,7 @@ Run Amp orbs as full VMPal VMs on this Mac (Apple Silicon), as the self-hosted o
 - The provider runs as a launchd user agent, `com.amcclosky.vmpal-orbs.provider`
   (`~/Library/LaunchAgents/com.amcclosky.vmpal-orbs.provider.plist`). It starts at login and restarts if it
   exits. The agent runs `run-provider.sh`, which reads `AMP_ORB_PROVIDER_TOKEN` from
-  `~/.config/vmpal-orbs/provider-token` (private: never print it), sets `DEFAULT_GOLDEN=orb-golden-b`, and
+  `~/.config/vmpal-orbs/provider-token` (private: never print it), sets `DEFAULT_GOLDEN=orb-golden-b-new`, and
   execs `amp orb provider dispatch.sh`. Log: `~/Library/Logs/vmpal-orbs/provider.log`. The provider updates
   amp and restarts itself in place.
   - Status: `launchctl print gui/$(id -u)/com.amcclosky.vmpal-orbs.provider`
@@ -42,38 +42,34 @@ Run Amp orbs as full VMPal VMs on this Mac (Apple Silicon), as the self-hosted o
 - VMPal CLI: `/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli`
   (`list`, `info --json`, `exec <vm> [--admin] -- cmd`, `cp`, `start`, `stop`, `set`). VMPal's MCP tools
   do the same.
-- `orb-golden-b` is built, sealed and tested on real threads: bootstrap, git 2.53 (trixie-backports),
-  Node 26.13.1, Python 3.11.6, Docker, Desktop + agent-browser, Terminal, cgroup validator.
+- `orb-golden-b` (2026-12-09) was the first build of this recipe, tested on real threads: bootstrap,
+  git 2.53 (trixie-backports), Node 26.13.1, Python 3.11.6, Docker, Desktop + agent-browser, Terminal,
+  cgroup validator. It's kept as the fallback until `orb-golden-b-new` has served real threads.
 - Matched to Amp-hosted orbs today: no swap, Docker installed but off at boot, no Chromium in the golden
   VM (Amp's `/opt/amp-desktop/install-app` installs Debian chromium on arm64 at first Desktop start; it
   picks the browser by architecture, so Google's arm64 Chrome repo doesn't change it), and a drop-in
   `amp-workload.slice.d/zz-vmpal-no-memory-high.conf` setting `MemoryHigh=infinity` (Amp's bootstrap
   writes a MemoryHigh below MemoryMax on self-hosted orbs; with no swap a runaway command hung instead
   of being OOM-killed).
-- **`orb-golden-b-new` (2026-12-10) is built and tested but not in use yet.** Same recipe plus: root
+- **`orb-golden-b-new` (2026-12-10) is the provider's golden.** Same recipe plus: root
   shrunk to the 64 GB disk limit (guest sees 57.6 GB, was 922 GB; swap partition gone), VMPal OS's GNOME
   packages purged (1124 -> 819; hosted 819) with GNOME's home folders, `/tmp` on disk, no LLMNR/mDNS, no
-  apt-daily timers, `/opt/git/bin` and `/opt/imagemagick/bin` linked to Debian's git and magick. Tested on
+  apt-daily timers, `/opt/git/bin` and `/opt/imagemagick/bin` linked to Debian's git and magick, and hosted's CJK, emoji and FreeFont fonts
+  (added after the tests below; checked installed on a clone). Tested on
   four real threads (inventory, Docker and memory OOM, Desktop with agent-browser and Terminal's
   websocat/ssh/tmux, portal and `.agents/setup` with a project snapshot); details in
-  `compare/FINDINGS.md` and `golden-b/README.md`. Switching means `DEFAULT_GOLDEN=orb-golden-b-new` in
-  `run-provider.sh` and a restart of the agent (ask the user first).
+  `compare/FINDINGS.md` and `golden-b/README.md`. Switching back means `DEFAULT_GOLDEN=orb-golden-b` in
+  `run-provider.sh` and a restart of the agent.
 - Security fix today: VMPal's defaults had shared `~/Downloads` read-write plus clipboard, drag and drop,
   GPU and local network into `orb-golden-b` and its orbs. All off now; `build-golden-b.sh` enforces it.
 
 ## Open items (ask the user before doing any of these)
 - Network isolation: orbs can reach this Mac and the LAN. Proposed `pf` rules on the Mac, not written;
   needs the user's OK (it changes the Mac's firewall).
-- Switch the provider to `orb-golden-b-new`, then keep `orb-golden-b` until the new one has served real
-  threads.
-- VMs left from the 2026-12-10 testing: `orb-golden-b-dev` (a clone of `orb-golden-b` used to develop the
-  changes; not needed) and four suspended test orbs (`amp-01a25e2a-…`, `amp-01a25e4c-…`, `amp-01a25e49-…`,
-  `amp-01a25cbc-…`) whose threads are archived. Delete them only with the user's OK.
-- The orb-lifecycle-test project's snapshot (`orb-snap-snap-e72161fa-…`) was taken from a test orb on
-  `orb-golden-b-new`, so that project's next thread starts from the new golden even before the switch.
-- Hosted orbs have `fonts-noto-cjk`, `fonts-noto-color-emoji` and `fonts-freefont-ttf` (their newer
-  template); ours have none of them, so Chinese text in the Desktop's Chromium shows as boxes. Adding them
-  to `apt_extra` in `golden-b/ansible/golden.yml` is a one-line change.
+- Delete `orb-golden-b` once `orb-golden-b-new` has served real threads.
+- The orb-lifecycle-test project's snapshot (`orb-snap-snap-e72161fa-…`) was taken on `orb-golden-b-new`
+  before the fonts were added, so that project's threads lack them until its snapshot is refreshed.
+- That project's `.agents/setup` runs `docker build`, which fails because Docker is off at boot.
 
 ## Cleanup on 2026-12-10
 Every VM except `orb-golden-b` was deleted: `orb-golden`, all test orbs (`amp-*`), snapshot VMs
@@ -82,6 +78,10 @@ not deleted; a message to one makes the provider clone a fresh orb from `orb-gol
 orb-lifecycle-test project's snapshot record in Amp was deleted too (`amp projects snapshots delete`),
 so its next thread runs `.agents/setup` from `orb-golden-b`. Deleting a thread in Amp makes the provider
 delete its orb.
+
+Later the same day the provider switched to `orb-golden-b-new`, and the dev clone `orb-golden-b-dev` and
+the four test orbs used to test it were deleted. Archived test threads now get fresh orbs from the new
+golden.
 
 ## Rules the user set
 Don't delete VMs, change firewall or account settings, or publish anything without asking. Keep the

@@ -5,7 +5,7 @@
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-export DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-b}
+export DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-b-new}
 
 AMP_ORB_PROVIDER_TOKEN=$(<"$HOME/.config/vmpal-orbs/provider-token")
 export AMP_ORB_PROVIDER_TOKEN

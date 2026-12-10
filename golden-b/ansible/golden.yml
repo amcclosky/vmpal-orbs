@@ -28,7 +28,9 @@
       libxslt-dev: libxslt1-dev            # Debian 12 had both names; 13 only the second
     # Wanted here but not in Amp's list: acl lets Ansible act as `user`; rsync and the Docker plugins
     # were in our first golden VM; python3-venv for Debian's own Python.
-    apt_extra: [acl, rsync, python3-venv]
+    # The fonts are on Amp-hosted orbs (a newer template than the public image): without them CJK text
+    # and emoji render as boxes in the Desktop.
+    apt_extra: [acl, rsync, python3-venv, fonts-noto-cjk, fonts-noto-color-emoji, fonts-freefont-ttf]
     # Not in the golden VM, as on Amp-hosted orbs: `amp orb desktop ensure` installs Chromium with apt on
     # arm64 (Google Chrome on x86_64) the first time the Desktop starts, in about 6 s.
     apt_exclude: [chromium]
