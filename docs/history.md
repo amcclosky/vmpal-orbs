@@ -9,7 +9,8 @@ Decisions that shaped vmpal-mini, newest first. Git history has the removed scri
   favour of a filtering proxy over vsock. A prototype on one VM ran bootstrap, git, npm, pip, apt,
   Docker, the Desktop with Chromium and a portal, and every private range was refused. The production
   version gives each orb its own network stack and was hardened after an independent review.
-- **`orb-golden-20261210`** is the first golden built with the network over vsock. Its tests found
+- **`orb-golden-20261210`** is the first golden built with the network over vsock, and the provider's
+  golden from this day. Its tests found
   two older bugs, both fixed in the recipe: Docker containers on the default bridge had no network
   (VMPal Tools' networkd file ran DHCP on Docker's veths), and `python3 -m venv` found no standard
   library.

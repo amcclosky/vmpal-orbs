@@ -28,7 +28,7 @@ CONF_DIR=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
 LOCK_DIR="$CONF_DIR/locks"
 SNAP_PREFIX=orb-snap-
 KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-20}
-DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-b-new}
+DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-20261210}
 ORB_TYPES=${ORB_TYPES:-"$HERE/orb-types"}
 DEFAULT_TYPE=medium
 # What every running VM on this Mac together may use (12 CPUs, 32 GB): 8 GB stays with macOS.

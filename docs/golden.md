@@ -8,8 +8,8 @@ changes nothing.
 **Current build: `orb-golden-20261210`**, built from this recipe in 13 minutes with the network over
 vsock. Two orbs cloned from it ran at once (medium and small) and passed all 31 checks in
 `tools/orb-check.sh`, then two real threads ran a portal, an npm project, the Desktop with
-agent-browser, and Terminal's pieces. The provider still uses `orb-golden-b-new` until the user
-switches `DEFAULT_GOLDEN`.
+agent-browser, and Terminal's pieces. It is the provider's golden (`DEFAULT_GOLDEN` in
+`provider/run.sh`); `orb-golden-b-new` before it had no network isolation.
 
 Tested on real vmpal-mini threads: git 2.53, Node 26.13.1, Python 3.11.6, Docker, the Desktop with
 Chromium installed at first start and driven by agent-browser, Terminal's websocat, ssh and tmux,
