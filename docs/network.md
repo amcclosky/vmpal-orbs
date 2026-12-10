@@ -59,6 +59,11 @@ DNS sent to the gateway goes to 8.8.8.8 (`-dns`), never to the Mac's resolver, w
 tailnet and LAN names. The proxy only dials IP addresses, never names. No IPv6 (the stack has no IPv6)
 and no ICMP: `ping` gets no answer. A refused TCP connection gets a reset at once, not a timeout.
 
+Besides the network, an orb shares nothing with this Mac: `golden/build.sh` turns off shared folders,
+clipboard, drag and drop and the GPU. VMPal's agent control stays on, since `dispatch.sh` runs its
+commands through it, and with it comes VMPal's Agent folder (`/media/VMPal/Agent`): a notes folder for
+that VM alone, on the Mac, writable and capped at 1 GB.
+
 ## Limits a hostile guest can't pass
 
 | Limit | Default | Why |

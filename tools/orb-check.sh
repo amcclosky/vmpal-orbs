@@ -39,7 +39,8 @@ check "no LLMNR listener (5355)"               bash -c '! ss -lnu | grep -q ":53
 check "no GNOME (gnome-shell, fprintd absent)" bash -c '! dpkg -s gnome-shell fprintd >/dev/null 2>&1'
 check "/opt/git/bin/git works"                 /opt/git/bin/git --version
 check "hostname is the orb's VM name"          bash -c '[[ "$(hostname)" == amp-* ]]'
-check "no shared folders from the Mac"         bash -c '! ls /media/VMPal 2>/dev/null | grep -q .'
+# VMPal's own per-VM Agent folder (notes, 1 GB at most) comes with agent control, which dispatch.sh uses.
+check "no Mac folders shared in (besides VMPal's Agent folder)" bash -c '! ls /media/VMPal 2>/dev/null | grep -qvx Agent'
 
 echo "## Tools"
 check "node, bun, uv, rg, gh, python3"         bash -c 'node -v && bun -v && uv -V && rg -V && gh --version && python3 -V'

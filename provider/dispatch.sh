@@ -74,6 +74,14 @@ start_orb() {  # <vm> <cpus> <memory GB>
   /usr/bin/lockf -k -t 240 "$LOCK_DIR/.capacity.lock" /bin/bash -c 'set -euo pipefail; start_within_capacity "$@"' _ "$@"
 }
 
+# Whether a VM is on vmpal-netproxy: VMPal's network off and vsock port 1024 forwarded to the Mac.
+# VMs from a golden built before netproxy (docs/network.md) are on VMPal's NAT instead.
+on_netproxy() {
+  vmpal info "$1" --json | /usr/bin/python3 -c '
+import json, sys; s = json.load(sys.stdin)["settings"]
+sys.exit(0 if s["network"] is False and any(f["port"] == 1024 and f["direction"] == "toMac" for f in s["vsockForwards"]) else 1)'
+}
+
 # "<cpus> <memory GB>" of an existing VM.
 vm_size() {
   vmpal info "$1" --json | /usr/bin/python3 -c 'import json,math,sys; v=json.load(sys.stdin); print(v["cpuCount"], math.ceil(v["memoryGB"]))'
@@ -148,10 +156,18 @@ do_spawn() {
     running) log "already running" ;;
     absent)
       local base="" snap="${SNAP_PREFIX}${ORB_SNAPSHOT_ID:-}"
+      base=$(golden_for_image "${ORB_IMAGE:-}")
       if [ -n "${ORB_SNAPSHOT_ID:-}" ] && [ "$(vm_state "$snap")" != absent ]; then
-        base=$snap; log "creating from project snapshot $snap"
+        if on_netproxy "$snap" || ! on_netproxy "$base"; then
+          base=$snap; log "creating from project snapshot $snap"
+        else
+          # Made from a golden before netproxy: it would reach this Mac and the LAN. Amp may still
+          # treat the orb as restored and skip .agents/setup; deleting the snapshot in Amp
+          # (amp projects snapshots delete) makes the next thread run setup and save a new one.
+          log "project snapshot $snap predates netproxy; creating from golden $base instead. Delete the project's snapshot in Amp so .agents/setup runs again."
+        fi
       else
-        base=$(golden_for_image "${ORB_IMAGE:-}"); log "creating from golden $base (image ${ORB_IMAGE:-default})"
+        log "creating from golden $base (image ${ORB_IMAGE:-default})"
       fi
       vmpal clone "$base" --name "$ORB_ID" >/dev/null
       set -- $spec
@@ -160,6 +176,7 @@ do_spawn() {
       start_orb "$ORB_ID" "$1" "$2" ;;
     *)  # stopped, suspended, paused: the size it was made with
       log "resuming from $state"
+      on_netproxy "$ORB_ID" || log "warning: this orb predates netproxy and is on VMPal's network (docs/network.md)"
       start_orb "$ORB_ID" $(vm_size "$ORB_ID") ;;
   esac
   # Every spawn (cheap, idempotent): clones and snapshot clones boot with their source's hostname.
