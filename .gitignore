@@ -26,3 +26,6 @@ orb-lifecycle-test/
 __pycache__/
 .DS_Store
 .amp/in/
+
+# Build output of netproxy/build.sh (vmpal-netproxy for this Mac, gvforwarder for the guest)
+netproxy/bin/
