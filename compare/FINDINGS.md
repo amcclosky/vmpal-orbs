@@ -24,24 +24,40 @@ validator demands MemoryHigh < MemoryMax, which the hosted a1.small orb doesn't 
   `build-golden-b.sh` turns them off on every build and checks.
 
 ## Other differences (not known before)
+Rechecked on 2026-12-10 against the rebuilt golden VM `orb-golden-b-new`, on real threads
+(`T-01a25e2a-b77a-7746-b1cd-142cff8dc4db` inventory, `T-01a25e4c-5400-722a-91be-d299dbc477ee` Docker and
+memory, `T-01a25e49-e0db-74ea-abd2-f444e66a2cd0` Desktop, `T-01a25cbc-1655-748f-9869-d0576cba5d1c` portal and
+`.agents/setup`). Items marked **Fixed** are what changed.
+
 - **The hosted orb is a different, newer template than the public `amp-orb-arm64` image** B copies:
   Debian 13, system Python 3.13.5 with python-is-python3 and mercurial (no 3.11 build), git 2.55 in
   `/opt/git`, ImageMagick 7.1.2 as `/usr/local/bin/magick`, `glab` and `amp-gitlab-auth-header`,
   E2B helpers (`e2b-seed-certs`, `e2b-chrony-source`, `envd`), and profile.d `prompt.sh`, `shell.sh`,
   `amp-xdg-runtime-dir.sh`. Its amp CLI was 3 hours newer.
 - **Hosted had no Docker daemon and no Chromium** at the time of the test (the docker CLI only, no socket).
-- `/tmp`: B is tmpfs (RAM-backed, 3.9 GB cap, counts against memory); hosted is on the root disk.
-- Disk: hosted 65 GB root. B's guest sees a 922 GB root partition, capped at 64 GB by VMPal's disk
-  limit on the Mac, so `df` is misleading and the guest would hit the cap as I/O errors.
+- `/tmp`: on the root disk in both. **Fixed 2026-12-10**: B had Debian 13's tmpfs (RAM-backed, 3.9 GB
+  cap, counted against memory); the golden now masks `tmp.mount`.
+- Disk: hosted 65 GB root; B 57.6 GB (`df` 56G). **Fixed 2026-12-10**: B's guest saw a 922 GB root
+  partition, because VMPal OS installs on a 1 TB sparse image that VMPal only caps at the VM's 64 GB
+  disk limit, so `df` was misleading and a full disk would have shown up as I/O errors. The build now
+  shrinks root to the limit minus 1 GiB at one restart and deletes the installer's swap partition, so
+  every partition fits under the cap.
 - Network: hosted has one NIC, DNS 8.8.8.8, Amp's ports 58321-58323 on 0.0.0.0 with socat forwards.
-  B has systemd-resolved with LLMNR listening on all interfaces (5355), DHCP and Amp's ports on 127.0.0.1.
-- Services: B also runs cron, systemd-timesyncd, udevd, vmpal-tools, and apt-daily timers; hosted runs
-  chrony, rpcbind and envd.
-- Packages: 819 hosted vs 1124 B. Most of B's extras are the VMPal OS desktop install (GNOME pieces,
-  fprintd, spice-vdagent, grub/shim, kernel); B's home has GNOME's folders (Desktop, Documents and so on).
-- Environment: B sets `AMP_DIRECT_DESKTOP_HOST`/`AMP_DIRECT_TERMINAL_HOST`, `MEMORY_PRESSURE_*`, and
-  `/usr/share/gnome` in XDG_DATA_DIRS; hosted sets `XDG_RUNTIME_DIR`. B's PATH has `/opt/git/bin`, which
-  doesn't exist there.
+  B has systemd-resolved (VMPal's DNS), DHCP and Amp's ports on 127.0.0.1. **Fixed 2026-12-10**: B's
+  resolved answered LLMNR on all interfaces (5355); LLMNR and mDNS are off now.
+- Services: B also runs cron, systemd-timesyncd, udevd and vmpal-tools; hosted runs chrony, rpcbind and
+  envd. **Fixed 2026-12-10**: B's apt-daily timers are off (they took apt's lock under the agent).
+- Packages: 819 hosted vs 819 B (was 1124). **Fixed 2026-12-10**: the golden purges VMPal OS's GNOME
+  install (gdm, gnome-shell, fprintd, PipeWire, spice-vdagent, gvfs, udisks2 and so on) and GNOME's
+  folders and settings in user's home. B's remaining extras are what a VM boots with (kernel,
+  grub/shim, initramfs, udev, systemd-resolved, locales), Debian's important-priority tools (cron,
+  logrotate, nano, ifupdown), and rsync, acl and Docker's buildx and compose plugins, which B adds.
+  Hosted's extras are its newer template's (chrony, socat, Python 3.13 packages, fonts).
+- Environment: B sets `AMP_DIRECT_DESKTOP_HOST`/`AMP_DIRECT_TERMINAL_HOST` (Amp's, for self-hosted
+  orbs) and `MEMORY_PRESSURE_*` (Debian 13's systemd); hosted sets `XDG_RUNTIME_DIR` (its newer
+  template's profile.d). **Fixed 2026-12-10**: `/usr/share/gnome` is gone from XDG_DATA_DIRS (it came
+  from gnome-session), and the `/opt/git/bin` Amp puts on PATH exists: B links `/opt/git/bin/git` and
+  `/opt/imagemagick/bin/magick` to Debian's binaries, so Amp's own `/usr/local/bin/git` link works too.
 - ulimits and pids.max scale with memory (B has twice the max user processes); otherwise identical.
 
 ## Follow-up: hosted a1.medium (T-01a25e42-0623-7605-8657-a99b30316efb)

@@ -1,4 +1,4 @@
-# Handoff: vmpal-mini, a self-hosted Amp orb provider on VMPal (2026-12-09)
+# Handoff: vmpal-mini, a self-hosted Amp orb provider on VMPal (2026-12-09, updated 2026-12-10)
 
 You're taking over this project from a Claude Code session. Its full transcript, with every command,
 result and decision, is:
@@ -50,14 +50,30 @@ Run Amp orbs as full VMPal VMs on this Mac (Apple Silicon), as the self-hosted o
   `amp-workload.slice.d/zz-vmpal-no-memory-high.conf` setting `MemoryHigh=infinity` (Amp's bootstrap
   writes a MemoryHigh below MemoryMax on self-hosted orbs; with no swap a runaway command hung instead
   of being OOM-killed).
+- **`orb-golden-b-new` (2026-12-10) is built and tested but not in use yet.** Same recipe plus: root
+  shrunk to the 64 GB disk limit (guest sees 57.6 GB, was 922 GB; swap partition gone), VMPal OS's GNOME
+  packages purged (1124 -> 819; hosted 819) with GNOME's home folders, `/tmp` on disk, no LLMNR/mDNS, no
+  apt-daily timers, `/opt/git/bin` and `/opt/imagemagick/bin` linked to Debian's git and magick. Tested on
+  four real threads (inventory, Docker and memory OOM, Desktop with agent-browser and Terminal's
+  websocat/ssh/tmux, portal and `.agents/setup` with a project snapshot); details in
+  `compare/FINDINGS.md` and `golden-b/README.md`. Switching means `DEFAULT_GOLDEN=orb-golden-b-new` in
+  `run-provider.sh` and a restart of the agent (ask the user first).
 - Security fix today: VMPal's defaults had shared `~/Downloads` read-write plus clipboard, drag and drop,
   GPU and local network into `orb-golden-b` and its orbs. All off now; `build-golden-b.sh` enforces it.
 
 ## Open items (ask the user before doing any of these)
 - Network isolation: orbs can reach this Mac and the LAN. Proposed `pf` rules on the Mac, not written;
   needs the user's OK (it changes the Mac's firewall).
-- Smaller differences in `compare/FINDINGS.md`: /tmp is tmpfs in our orbs (disk on hosted), LLMNR on,
-  ~300 GNOME packages from VMPal's desktop installer, guest sees a 922 GB disk capped at 64 GB.
+- Switch the provider to `orb-golden-b-new`, then keep `orb-golden-b` until the new one has served real
+  threads.
+- VMs left from the 2026-12-10 testing: `orb-golden-b-dev` (a clone of `orb-golden-b` used to develop the
+  changes; not needed) and four suspended test orbs (`amp-01a25e2a-…`, `amp-01a25e4c-…`, `amp-01a25e49-…`,
+  `amp-01a25cbc-…`) whose threads are archived. Delete them only with the user's OK.
+- The orb-lifecycle-test project's snapshot (`orb-snap-snap-e72161fa-…`) was taken from a test orb on
+  `orb-golden-b-new`, so that project's next thread starts from the new golden even before the switch.
+- Hosted orbs have `fonts-noto-cjk`, `fonts-noto-color-emoji` and `fonts-freefont-ttf` (their newer
+  template); ours have none of them, so Chinese text in the Desktop's Chromium shows as boxes. Adding them
+  to `apt_extra` in `golden-b/ansible/golden.yml` is a one-line change.
 
 ## Cleanup on 2026-12-10
 Every VM except `orb-golden-b` was deleted: `orb-golden`, all test orbs (`amp-*`), snapshot VMs
