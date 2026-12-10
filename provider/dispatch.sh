@@ -13,6 +13,9 @@
 #   orb                -> a VM named $ORB_ID, an APFS clone of a golden VM (or of a snapshot VM)
 #   ORB_IMAGE          -> a golden VM built for that image (golden/build.sh), see golden_for_image
 #   ORB_SNAPSHOT_ID    -> a shut-down VM named orb-snap-<id> (APFS clone, ~0 bytes until it diverges)
+#   ORB_TYPE           -> CPUs and memory from provider/orb-types (Amp's a1.* sizes; none: a1.medium).
+#                         A start that would take this Mac's running VMs past MAX_ORB_CPUS or
+#                         MAX_ORB_MEMORY_GB fails with exit 3 and says so.
 #   pause (no snap)    -> vmpal suspend: memory AND disk kept, processes survive
 #   pause (snap)       -> stop bootstrap + scrub token, shut down, clone to orb-snap-<id>
 #   delete             -> vmpal delete --force --permanently
@@ -20,21 +23,60 @@
 set -euo pipefail
 
 VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"}
+HERE=$(cd "$(dirname "$0")" && pwd)
 CONF_DIR=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
 LOCK_DIR="$CONF_DIR/locks"
 SNAP_PREFIX=orb-snap-
 KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-20}
 DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-b-new}
+ORB_TYPES=${ORB_TYPES:-"$HERE/orb-types"}
+DEFAULT_TYPE=a1.medium
+# What every running VM on this Mac together may use (12 CPUs, 32 GB): 8 GB stays with macOS.
+MAX_ORB_CPUS=${MAX_ORB_CPUS:-12}
+MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
 mkdir -p "$LOCK_DIR"
 
 log() { printf '[vmpal-orbs %s %s] %s\n' "${ORB_OPERATION:-?}" "${ORB_ID:-?}" "$*" >&2; }
 vmpal() { "$VMPAL" --cli "$@"; }
 
-# Orb types: "<name> <cpus> <memory GB>" lines in $CONF_DIR/types (names must match Amp's).
+# "<cpus> <memory GB>" for an orb type, from $ORB_TYPES; fails for a type that isn't there.
 type_spec() {
-  local t=${1:-} f="$CONF_DIR/types"
-  if [ -n "$t" ] && [ -f "$f" ]; then awk -v t="$t" '$1==t {print $2, $3; exit}' "$f"; fi
-  return 0
+  awk -v t="$1" '$1==t {print $2, $3; found=1; exit} END {exit !found}' "$ORB_TYPES"
+}
+
+# "<cpus> <memory GB>" that every VM on this Mac except $1 holds: all but stopped and suspended ones,
+# whatever made them (a golden build, the user's own VMs).
+in_use() {
+  vmpal list --json | /usr/bin/python3 -c '
+import json, math, sys
+c = m = 0
+for v in json.load(sys.stdin)["vms"]:
+    if v["name"] != sys.argv[1] and v["state"] not in ("stopped", "suspended"):
+        c += v["cpuCount"]; m += v["memoryGB"]
+print(c, math.ceil(m))' "$1"
+}
+
+# Start a VM of <cpus> and <memory GB> if this Mac has room for it. Run under capacity.lock, one
+# start at a time, so two spawns can't both count the same room.
+start_within_capacity() {  # <vm> <cpus> <memory GB>
+  local vm=$1 cpus=$2 mem=$3 used
+  used=$(in_use "$vm"); set -- $used
+  if [ $(( $1 + cpus )) -gt "$MAX_ORB_CPUS" ] || [ $(( $2 + mem )) -gt "$MAX_ORB_MEMORY_GB" ]; then
+    log "no room on this Mac: running VMs use $1 CPUs and $2 GB; this orb needs $cpus and $mem more, past the limit of $MAX_ORB_CPUS CPUs and $MAX_ORB_MEMORY_GB GB. Pause or delete an orb, or pick a smaller type."
+    return 3
+  fi
+  vmpal start "$vm" --background --wait --timeout 3m >/dev/null
+}
+
+start_orb() {  # <vm> <cpus> <memory GB>
+  export -f vmpal log in_use start_within_capacity
+  export VMPAL ORB_OPERATION ORB_ID MAX_ORB_CPUS MAX_ORB_MEMORY_GB
+  /usr/bin/lockf -k -t 240 "$LOCK_DIR/.capacity.lock" /bin/bash -c 'set -euo pipefail; start_within_capacity "$@"' _ "$@"
+}
+
+# "<cpus> <memory GB>" of an existing VM.
+vm_size() {
+  vmpal info "$1" --json | /usr/bin/python3 -c 'import json,math,sys; v=json.load(sys.stdin); print(v["cpuCount"], math.ceil(v["memoryGB"]))'
 }
 
 # Golden VM for an image: "<image ref> <golden vm>" lines in $CONF_DIR/goldens.
@@ -96,7 +138,12 @@ for _, name in vms[:-keep] if len(vms) > keep else []:
 }
 
 do_spawn() {
-  local state; state=$(vm_state "$ORB_ID")
+  local state type=${ORB_TYPE:-$DEFAULT_TYPE} spec
+  if ! spec=$(type_spec "$type"); then
+    log "orb type $type doesn't run on this Mac; it runs: $(awk '!/^#/ && NF {printf "%s ", $1}' "$ORB_TYPES")"
+    exit 3
+  fi
+  state=$(vm_state "$ORB_ID")
   case "$state" in
     running) log "already running" ;;
     absent)
@@ -107,16 +154,13 @@ do_spawn() {
         base=$(golden_for_image "${ORB_IMAGE:-}"); log "creating from golden $base (image ${ORB_IMAGE:-default})"
       fi
       vmpal clone "$base" --name "$ORB_ID" >/dev/null
-      local spec; spec=$(type_spec "${ORB_TYPE:-}")
-      if [ -n "$spec" ]; then
-        set -- $spec
-        log "orb type ${ORB_TYPE}: $1 CPUs, $2 GB"
-        vmpal set "$ORB_ID" --cpus "$1" --memory "$2" >/dev/null
-      fi
-      vmpal start "$ORB_ID" --background --wait --timeout 3m >/dev/null ;;
-    *)  # stopped, suspended, paused
+      set -- $spec
+      log "orb type $type: $1 CPUs, $2 GB"
+      vmpal set "$ORB_ID" --cpus "$1" --memory "$2" >/dev/null
+      start_orb "$ORB_ID" "$1" "$2" ;;
+    *)  # stopped, suspended, paused: the size it was made with
       log "resuming from $state"
-      vmpal start "$ORB_ID" --background --wait --timeout 3m >/dev/null ;;
+      start_orb "$ORB_ID" $(vm_size "$ORB_ID") ;;
   esac
   # Every spawn (cheap, idempotent): clones and snapshot clones boot with their source's hostname.
   vmpal exec "$ORB_ID" --admin --timeout 1m -- hostnamectl set-hostname "$ORB_ID" >/dev/null || true
