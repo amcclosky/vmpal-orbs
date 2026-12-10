@@ -140,6 +140,16 @@ def layer_tar(data):
     return tarfile.open(fileobj=io.BytesIO(data), mode="r:*")  # gzip or zstd-less tar
 
 
+def layer_contents(data):
+    """SHA-256 of what a layer holds: each entry's name, type, mode, owner, size, link and file hash.
+    Leaves out timestamps, which Amp's build stamps anew each time, so an unchanged layer keeps it."""
+    entries, t = [], layer_tar(data)
+    for m in t.getmembers():
+        h = hashlib.sha256(t.extractfile(m).read()).hexdigest() if m.isfile() else ""
+        entries.append([m.name, m.type.decode(), m.mode, m.uid, m.gid, m.size, m.linkname, h])
+    return hashlib.sha256(json.dumps(sorted(entries)).encode()).hexdigest()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ref", default=DEFAULT_REF)
@@ -160,7 +170,15 @@ def main():
     if a.check:
         saved = json.load(open(manifest_path))
         old = saved["layers"]
-        changed = [n for n in TRACKED if old.get(n, {}).get("digest") != found[n]["digest"]]
+        # A new layer digest alone isn't a change: compare what the layers hold. A manifest from before
+        # "contents" was recorded has only the digest, so fetch that layer too.
+        changed = []
+        for n in TRACKED:
+            if old.get(n, {}).get("digest") == found[n]["digest"]:
+                continue
+            was = old.get(n, {}).get("contents") or (n in old and layer_contents(reg.blob(old[n]["digest"])))
+            if was != layer_contents(reg.blob(found[n]["digest"])):
+                changed.append(n)
         if saved.get("build_steps_sha256") != recipe_hash:
             changed.append("build-steps")  # Amp changed its Dockerfile (a step or an ENV)
         print(json.dumps({"image": image_digest, "changed": changed}))
@@ -171,21 +189,25 @@ def main():
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp)
 
-    t = layer_tar(reg.blob(found["install-tools"]["digest"]))
+    blobs = {n: reg.blob(found[n]["digest"]) for n in TRACKED}
+    for n in TRACKED:
+        found[n]["contents"] = layer_contents(blobs[n])
+
+    t = layer_tar(blobs["install-tools"])
     with open(os.path.join(tmp, "install-tools.sh"), "wb") as f:
         f.write(t.extractfile("tmp/install-tools.sh").read())
 
-    t = layer_tar(reg.blob(found["smoke-test"]["digest"]))
+    t = layer_tar(blobs["smoke-test"])
     with open(os.path.join(tmp, "amp-arm64-smoke-test"), "wb") as f:
         f.write(t.extractfile("usr/local/bin/amp-arm64-smoke-test").read())
 
-    t = layer_tar(reg.blob(found["rootfs"]["digest"]))
+    t = layer_tar(blobs["rootfs"])
     for member in t.getmembers():  # small, known layer; refuse anything odd
         if member.name.startswith("/") or ".." in member.name.split("/") or not (member.isfile() or member.isdir()):
             sys.exit(f"unexpected entry in the rootfs layer: {member.name}")
     t.extractall(os.path.join(tmp, "rootfs"), filter="data")
 
-    data = reg.blob(found["amp-wayland"]["digest"])
+    data = blobs["amp-wayland"]
     names = layer_tar(data).getnames()
     if not names or any(not (n.rstrip("/") == "opt" or n.startswith("opt/amp-wayland")) for n in names):
         sys.exit("the amp-wayland layer holds more than /opt/amp-wayland")

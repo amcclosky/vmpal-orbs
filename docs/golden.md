@@ -87,7 +87,8 @@ Amp doesn't publish the image's Dockerfile: its labels point to the private `git
   - the apt packages (115);
   - the npm globals at their pins (`yarn@1.22.19`, `pnpm@12.0.0`, `agent-browser@0.38.1`);
   - the build arguments and the Python version (3.11.6).
-- **`upstream/MANIFEST.json`**: the image digest and labels, and the digest of each layer taken.
+- **`upstream/MANIFEST.json`**: the image digest and labels, and each layer taken: its digest, and a
+  hash of what it holds that leaves out timestamps (`contents`).
 
 ## Every image step, and what the golden does with it
 
@@ -146,7 +147,10 @@ Check it in a real orb before the provider uses it:
 
 `--check` compares what the golden depends on: the four layers (install-tools, rootfs, amp-wayland, smoke-test),
 and every build step and `ENV` of the image except the base image's own files, so any change to Amp's
-Dockerfile counts. It ignores the image digest, which changes with every Amp release because the image
+Dockerfile counts. A layer counts as changed only when what it holds changes: each file's name, size,
+permissions, owner and SHA-256. Amp's build stamps new file times into a layer it rebuilds, which
+gives it a new digest with the same files, as the smoke-test layer had on 2026-12-10. When a digest
+changes, `--check` downloads the layer (and, for a manifest without `contents`, the saved one too). It ignores the image digest, which changes with every Amp release because the image
 carries the `amp` binary: during the day this was written the digest changed three times while all of
 these stayed the same. A daily job:
 
