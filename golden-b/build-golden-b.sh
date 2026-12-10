@@ -62,19 +62,32 @@ log "copying the recipe in"
 vmpal exec "$vm" --admin -- rm -rf /var/tmp/golden-b
 vmpal cp --admin "$stage/golden-b" "$vm:/var/tmp/"
 
+limit=$(vmpal info "$vm" --json | /usr/bin/python3 -c 'import json,sys; print(int(json.load(sys.stdin)["diskLimitGB"]))')
+play() {  # play <extra ansible-playbook arguments>
+  vmpal exec "$vm" --admin --timeout 2h -- /bin/bash -c '
+    set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive ANSIBLE_PIPELINING=1 ANSIBLE_NOCOLOR=1
+    # A fresh VM runs apt at first start (VMPal Tools installs its own packages); wait for it to finish.
+    for i in $(seq 1 180); do pgrep -x "apt-get|apt|dpkg" >/dev/null || break; sleep 5; done
+    command -v ansible-playbook >/dev/null || { apt-get -o DPkg::Lock::Timeout=600 update -qq; apt-get -o DPkg::Lock::Timeout=600 install -y -qq ansible-core >/dev/null; }
+    cd /var/tmp/golden-b
+    ansible-playbook -c local -i localhost, ansible/golden.yml -e disk_limit_gb='"$limit"' '"$*"
+}
+
 log "running ansible/golden.yml${tags:+ (tags: $tags)}"
-vmpal exec "$vm" --admin --timeout 2h -- /bin/bash -c '
-  set -euo pipefail
-  export DEBIAN_FRONTEND=noninteractive ANSIBLE_PIPELINING=1 ANSIBLE_NOCOLOR=1
-  # A fresh VM runs apt at first start (VMPal Tools installs its own packages); wait for it to finish.
-  for i in $(seq 1 180); do pgrep -x "apt-get|apt|dpkg" >/dev/null || break; sleep 5; done
-  command -v ansible-playbook >/dev/null || { apt-get -o DPkg::Lock::Timeout=600 update -qq; apt-get -o DPkg::Lock::Timeout=600 install -y -qq ansible-core >/dev/null; }
-  cd /var/tmp/golden-b
-  ansible-playbook -c local -i localhost, ansible/golden.yml '"${tags:+--tags $tags}"
+play ${tags:+--tags $tags}
+
+# Tag disk stages a shrink of the root partition for the next boot (the initramfs does it).
+if vmpal exec "$vm" --admin -- test -e /run/amp-orb-restart-needed; then
+  log "restarting $vm to shrink its root partition to the ${limit} GB disk limit"
+  vmpal restart "$vm" --wait --timeout 10m >/dev/null
+  play --tags disk -e disk_after_reboot=true
+fi
 
 if [ $keep_ansible = 0 ]; then
   log "removing ansible-core and the recipe from the VM"
-  vmpal exec "$vm" --admin -- /bin/bash -c 'DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq ansible-core >/dev/null && apt-get autoremove -y -qq >/dev/null; apt-get clean; rm -rf /var/tmp/golden-b /root/.ansible'
+  # Autoremove as the playbook's trim does: without counting Recommends or Suggests.
+  vmpal exec "$vm" --admin -- /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get purge -y -qq ansible-core python3-apt >/dev/null && apt-get -o APT::AutoRemove::RecommendsImportant=false -o APT::AutoRemove::SuggestsImportant=false autoremove --purge -y -qq >/dev/null; apt-get clean; rm -rf /var/tmp/golden-b /root/.ansible'
 fi
 
 if [ $seal = 1 ]; then

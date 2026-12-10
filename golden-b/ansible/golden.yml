@@ -4,7 +4,8 @@
 #
 # Runs inside the VM as root, against itself:
 #   ansible-playbook -c local -i localhost, ansible/golden.yml        (build-golden-b.sh does this)
-# Tags: base (apt: just the packages), python, tools, docker, desktop, amp, vmpal, checks. Re-running is safe.
+# Tags: base (apt: just the packages), python, tools, docker, desktop, amp, vmpal, orb, trim, disk, checks.
+# Re-running is safe. Tag disk needs one restart, which build-golden-b.sh does.
 #
 # Step numbers ("img 31") are lines of upstream/history.txt, the image's build steps in order.
 - name: Amp orb golden VM (option B)
@@ -44,6 +45,24 @@
     # off: as Amp's image (Amp-hosted orbs have the daemon off).
     docker_start: "off"   # as Amp-hosted orbs: installed, started by whoever needs it (sudo systemctl start docker)
 
+    # Trim (tag trim): VMPal OS installs a GNOME desktop that orbs never start. Every package not named
+    # here, in Amp's list (above) or Debian's required and important priorities is marked automatic,
+    # then autoremove purges what nothing kept depends on, not counting Recommends or Suggests (Amp's image installs
+    # without most of them). These keep the VM booting (busybox is the initramfs's shell) and VMPal Tools
+    # (a Python script on Debian's python3) working.
+    apt_keep_system: [linux-image-arm64, grub-efi-arm64, shim-signed, initramfs-tools, busybox, systemd-resolved,
+                      systemd-timesyncd, openssh-server, sudo, locales, dbus, e2fsprogs, fdisk]
+    # Recommends that Amp-hosted orbs do have.
+    apt_keep_like_hosted: [at-spi2-core, fuse3, gstreamer1.0-plugins-base, polkitd, xml-core]
+    # Recommended by something kept, but only a desktop session uses them.
+    apt_purge: [xdg-user-dirs]
+
+    # Disk (tag disk): the root partition is shrunk to VMPal's disk limit minus this headroom, at one
+    # restart (build-golden-b.sh passes disk_limit_gb and restarts the VM). 0 leaves the disk alone.
+    disk_limit_gb: 0
+    disk_headroom_mb: 1024
+    disk_after_reboot: false
+
   pre_tasks:
     - name: Only for the VM it was written for
       ansible.builtin.assert:
@@ -68,7 +87,7 @@
           changed_when: false
 
         - name: Resolve the image's apt packages to Debian 13 names
-          tags: [apt]
+          tags: [apt, trim]
           ansible.builtin.shell: |
             set -eu
             for p in {{ (recipe.apt + apt_extra) | difference(apt_exclude) | map('quote') | join(' ') }}; do
@@ -136,6 +155,8 @@
             sed -i -E 's|^([^#].*[[:space:]]swap[[:space:]].*)$|# amp-orb: no swap # \1|' /etc/fstab
             systemctl mask swap.target >/dev/null
             swapoff -a
+            # No waiting at boot for a swap partition to resume from (tag disk deletes it).
+            echo RESUME=none > /etc/initramfs-tools/conf.d/resume
             [ -z "$(swapon --show --noheadings)" ]
           changed_when: false
 
@@ -457,20 +478,194 @@
             dest: /usr/local/sbin/seal-identity
             mode: "0755"
 
+    # ---------------------------------------------------------------- orb: closer to Amp-hosted orbs
+    - name: Smaller differences from Amp-hosted orbs (compare/FINDINGS.md)
+      tags: [orb]
+      block:
+        - name: /tmp on the root disk, as on hosted orbs (Debian 13 mounts a tmpfs that counts against memory)
+          ansible.builtin.systemd_service:
+            name: tmp.mount
+            masked: true
+
+        - name: No LLMNR or mDNS (systemd-resolved answers both on every interface by default)
+          ansible.builtin.file: { path: /etc/systemd/resolved.conf.d, state: directory, mode: "0755" }
+
+        - name: Write it
+          ansible.builtin.copy:
+            dest: /etc/systemd/resolved.conf.d/amp-orb.conf
+            content: "[Resolve]\nLLMNR=no\nMulticastDNS=no\n"
+            mode: "0644"
+          register: resolved_conf
+
+        - name: Apply it
+          ansible.builtin.systemd_service:
+            name: systemd-resolved
+            state: restarted
+          when: resolved_conf is changed
+
+        - name: No apt-daily timers (they take apt's lock while the agent may be installing packages)
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            enabled: false
+            state: stopped
+          loop: [apt-daily.timer, apt-daily-upgrade.timer]
+
+        - name: The image's /opt/git/bin and /opt/imagemagick/bin, which Amp puts on PATH, with Debian's git and magick
+          ansible.builtin.shell: |
+            set -e
+            install -d /opt/git/bin /opt/imagemagick/bin
+            ln -sfn /usr/bin/git /opt/git/bin/git
+            ln -sfn /usr/bin/magick /opt/imagemagick/bin/magick
+            /opt/git/bin/git --version >/dev/null && /opt/imagemagick/bin/magick -version >/dev/null
+          changed_when: false
+
+    # ---------------------------------------------------------------- trim: VMPal OS's desktop
+    - name: Without VMPal OS's desktop install
+      tags: [trim]
+      block:
+        - name: Keep what orbs use; purge the rest
+          ansible.builtin.shell: |
+            set -eu
+            # ansible-core and python3-apt (its apt module) run this play; build-golden-b.sh purges them afterwards.
+            keep=$(for p in {{ (apt_resolved.stdout_lines + docker_packages + ['git', 'ansible-core', 'python3-apt'] + apt_keep_system + apt_keep_like_hosted) | unique | map('quote') | join(' ') }}; do
+                     dpkg-query -W -f='${db:Status-Abbrev}\n' "$p" 2>/dev/null | grep -q '^ii' && echo "$p"; done)
+            base=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Priority}\n' | awk '$1=="ii" && ($3=="required" || $3=="important") {print $2}')
+            dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1=="ii" {print $2}' | xargs apt-mark auto >/dev/null
+            apt-mark manual $keep $base >/dev/null
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get -o DPkg::Lock::Timeout=600 purge -y {{ apt_purge | map('quote') | join(' ') }} 2>&1 | grep -E '^(Purging|Removing) ' || true
+            apt-get -o DPkg::Lock::Timeout=600 -o APT::AutoRemove::RecommendsImportant=false -o APT::AutoRemove::SuggestsImportant=false autoremove --purge -y 2>&1 | grep -E '^(Purging|Removing) ' || true
+          args: { executable: /bin/bash }
+          register: trim
+          changed_when: trim.stdout | length > 0
+
+        - name: What it removed
+          ansible.builtin.debug:
+            msg: "{{ trim.stdout_lines | length }} packages purged"
+          when: trim is changed
+
+        - name: The desktop session's folders and settings in user's home (it ran once while VMPal set the VM up)
+          ansible.builtin.shell: |
+            set -e
+            cd {{ orb_home }}
+            for d in Desktop Documents Downloads Music Pictures Public Templates Videos; do
+              [ -d "$d" ] && rmdir "$d" 2>/dev/null || true      # only when empty
+            done
+            rm -rf .face .face.icon \
+              .config/.gsd-keyboard.settings-ported .config/dconf .config/gnome-initial-setup-done .config/gnome-session \
+              .config/goa-1.0 .config/gtk-3.0 .config/ibus .config/pulse .config/user-dirs.dirs .config/user-dirs.locale \
+              .local/share/flatpak .local/share/gnome-settings-daemon .local/share/gnome-shell .local/share/gvfs-metadata \
+              .local/share/icc .local/share/sounds .local/state/wireplumber \
+              .cache/dconf .cache/event-sound-cache.* .cache/gstreamer-1.0 .cache/mesa_shader_cache .cache/mesa_shader_cache_db \
+              .cache/tracker3
+            rmdir .local/share/applications 2>/dev/null || true
+          changed_when: false
+
+    # ---------------------------------------------------------------- disk: the guest sees VMPal's limit
+    - name: Root partition as big as VMPal's disk limit (VMPal OS installs on a 1 TB sparse image)
+      tags: [disk]
+      when: disk_limit_gb | int > 0
+      block:
+        - name: Measure the root partition against the limit
+          ansible.builtin.shell: |
+            set -eu
+            dev=$(findmnt -no SOURCE /); part=${dev#/dev/}
+            disk=/dev/$(basename "$(readlink -f /sys/class/block/$part/..)")
+            num=$(cat /sys/class/block/$part/partition)
+            start=$(cat /sys/class/block/$part/start); size=$(cat /sys/class/block/$part/size)
+            end=$(( {{ disk_limit_gb | int }} * 1000000000 / 512 - {{ disk_headroom_mb | int }} * 2048 ))  # VMPal's GB are 10^9 bytes
+            want=$(( (end - start) / 2048 * 2048 ))                                                         # whole MiB
+            # Partitions after root: only the installer's swap is expected there.
+            after=$(sfdisk -d "$disk" | awk -v s="$start" -F'[ :,=]+' '/^\/dev\// {for (i=1;i<=NF;i++) if ($i=="start") st=$(i+1); if (st > s) print $1}')
+            del=""
+            for p in $after; do
+              t=$(lsblk -no FSTYPE "$p"); [ "$t" = swap ] || { echo "$p after root is $t, not swap" >&2; exit 1; }
+              del="$del $(cat /sys/class/block/${p#/dev/}/partition)"
+            done
+            printf '%s\n' "DISK=$disk" "PART=$num" "UUID=$(findmnt -no UUID /)" "WANT=$want" "DELETE=\"${del# }\"" "SIZE=$size"
+          register: disk
+          changed_when: false
+
+        - name: Read it
+          ansible.builtin.set_fact:
+            disk_kv: "{{ dict(disk.stdout_lines | map('split', '=', 1)) }}"
+
+        - name: Stage the shrink for the next boot
+          when: disk_kv.SIZE | int > disk_kv.WANT | int
+          block:
+            - name: Not after the restart that should have done it
+              ansible.builtin.fail:
+                msg: "root wasn't shrunk at boot: {{ lookup('ansible.builtin.pipe', 'cat /run/initramfs/amp-orb-shrink-root.log 2>/dev/null || true') }}"
+              when: disk_after_reboot | bool
+
+            - name: Its settings
+              ansible.builtin.file: { path: /etc/amp-orb, state: directory, mode: "0755" }
+
+            - name: Write them
+              ansible.builtin.copy:
+                dest: /etc/amp-orb/shrink-root.conf
+                content: "{{ disk.stdout_lines | reject('match', 'SIZE=') | join('\n') }}\n"
+                mode: "0644"
+
+            - name: The initramfs hook and premount script
+              ansible.builtin.copy:
+                src: "{{ item.src }}"
+                dest: "{{ item.dest }}"
+                mode: "0755"
+              loop:
+                - { src: files/shrink-root-hook, dest: /etc/initramfs-tools/hooks/amp-orb-shrink-root }
+                - { src: files/shrink-root-premount, dest: /etc/initramfs-tools/scripts/local-premount/amp-orb-shrink-root }
+
+            - name: Rebuild the initramfs and ask for a restart (build-golden-b.sh restarts the VM)
+              ansible.builtin.shell: |
+                set -e
+                update-initramfs -u >/dev/null
+                lsinitramfs /boot/initrd.img-$(uname -r) | grep -q 'conf/amp-orb-shrink-root.conf'
+                touch /run/amp-orb-restart-needed
+
+        - name: After the restart
+          when: disk_kv.SIZE | int <= disk_kv.WANT | int
+          block:
+            - name: Remove the hook once it has run
+              ansible.builtin.shell: |
+                set -e
+                [ -e /etc/initramfs-tools/hooks/amp-orb-shrink-root ] || exit 0
+                rm -f /etc/initramfs-tools/hooks/amp-orb-shrink-root /etc/initramfs-tools/scripts/local-premount/amp-orb-shrink-root
+                rm -rf /etc/amp-orb
+                update-initramfs -u >/dev/null
+                echo removed
+              register: unhook
+              changed_when: "'removed' in unhook.stdout"
+
+            - name: Grow the file system to its partition, if it is smaller
+              ansible.builtin.command: resize2fs {{ disk_kv.DISK }}{{ disk_kv.PART }}
+              register: grow
+              changed_when: "'Nothing to do' not in grow.stdout + grow.stderr"
+
+            - name: The guest sees the limit, /tmp is on it, no swap
+              ansible.builtin.shell: |
+                set -e
+                df -B1 --output=size / | tail -1
+                findmnt -no FSTYPE /tmp || echo none
+                swapon --show --noheadings | wc -l
+              register: after
+              changed_when: false
+              failed_when: >-
+                after.stdout_lines[0] | int > disk_limit_gb | int * 1000000000
+                or (disk_after_reboot | bool and after.stdout_lines[1] == 'tmpfs')
+                or after.stdout_lines[2] | int != 0
+
     # ---------------------------------------------------------------- checks
-    - name: Amp's own smoke test, with Debian's git and magick in place of /opt/git and /opt/imagemagick, and without its browser check when Chromium is left out
+    - name: Amp's own smoke test (its /opt/git and /opt/imagemagick paths link to Debian's git and magick; tag orb)
       tags: [checks]
       block:
-        - name: Patch only those two paths
+        - name: Install it, without the browser check when Chromium is left out
           ansible.builtin.shell: |
             set -e
             # Its browser check needs Chromium, which the Desktop installs on first start (apt_exclude).
-            sed -e 's|/opt/git/bin/git|/usr/bin/git|g' -e 's|/opt/imagemagick/bin/magick|/usr/bin/magick|g' \
-              {% if 'chromium' in apt_exclude %}-e '/AGENT_BROWSER_ARGS/,/get text/d' {% endif %}\
+            sed -e '{% if 'chromium' in apt_exclude %}/AGENT_BROWSER_ARGS/,/get text/d{% endif %}' \
               {{ up }}/amp-arm64-smoke-test > /usr/local/bin/amp-arm64-smoke-test
             chmod 0755 /usr/local/bin/amp-arm64-smoke-test
-            diff {{ up }}/amp-arm64-smoke-test /usr/local/bin/amp-arm64-smoke-test | grep -c '^>'
-          register: patched
           changed_when: false
 
         - name: Run it as user

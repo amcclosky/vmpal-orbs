@@ -1,0 +1,13 @@
+#!/bin/sh
+# initramfs hook: the tools and settings shrink-root-premount needs (see there).
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+
+[ -f /etc/amp-orb/shrink-root.conf ] || exit 0
+for b in /usr/sbin/e2fsck /usr/sbin/resize2fs /usr/sbin/sfdisk /usr/sbin/blkdiscard /usr/sbin/blockdev /usr/sbin/blkid; do
+  copy_exec "$b" /sbin
+done
+mkdir -p "$DESTDIR/conf"
+cp /etc/amp-orb/shrink-root.conf "$DESTDIR/conf/amp-orb-shrink-root.conf"

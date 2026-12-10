@@ -1,0 +1,51 @@
+#!/bin/sh
+# initramfs local-premount: shrink the root file system and its partition to the size in
+# /conf/amp-orb-shrink-root.conf, before root is mounted. Installed only for the one boot that needs it
+# (golden.yml, tag disk). VMPal OS installs on a 1 TB sparse image that VMPal caps at the VM's disk
+# limit, so the guest would see 922 GB and hit the cap as I/O errors.
+#
+# The conf gives: DISK=/dev/vda PART=3 UUID=<root fs UUID> WANT=<partition size in 512-byte sectors>
+#                 DELETE="<partition numbers after root, all swap>"
+# Order matters: the file system shrinks first, the partition after, so a failure leaves a file system
+# that still fits its partition. Logs to /run/initramfs/amp-orb-shrink-root.log (kept after boot).
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+
+conf=/conf/amp-orb-shrink-root.conf
+[ -f "$conf" ] || exit 0
+. "$conf"
+mkdir -p /run/initramfs
+exec 3>>/run/initramfs/amp-orb-shrink-root.log
+say() { echo "amp-orb-shrink-root: $*" >&3; echo "amp-orb-shrink-root: $*" > /dev/kmsg 2>/dev/null || true; }
+
+dev=${DISK}${PART}
+[ "$(blkid -s UUID -o value "$dev")" = "$UUID" ] || { say "skip: $dev isn't the root file system $UUID"; exit 0; }
+size=$(cat "/sys/class/block/${dev#/dev/}/size")
+[ "$size" -gt "$WANT" ] || { say "already $size sectors"; exit 0; }
+
+say "e2fsck $dev"
+e2fsck -f -y "$dev" >&3 2>&1
+[ $? -le 1 ] || { say "e2fsck failed; root left as it was"; exit 0; }
+say "resize2fs $dev to $WANT sectors"
+resize2fs "$dev" "${WANT}s" >&3 2>&1 || { say "resize2fs failed; root left as it was"; exit 0; }
+
+for n in $DELETE; do
+  say "delete partition $n"
+  sfdisk --no-reread --no-tell-kernel --delete "$DISK" "$n" >&3 2>&1 || { say "deleting $n failed"; exit 0; }
+done
+say "partition $PART to $WANT sectors"
+echo ",$WANT" | sfdisk --no-reread --no-tell-kernel -N "$PART" "$DISK" >&3 2>&1 || { say "sfdisk failed; file system is smaller than its partition"; exit 0; }
+blockdev --rereadpt "$DISK" >&3 2>&1 || true
+
+# Give the Mac back the image's chunks past the new end (the old swap, blocks resize2fs moved). Stop
+# before the backup GPT in the last 34 sectors.
+start=$(cat "/sys/class/block/${dev#/dev/}/start" 2>/dev/null || echo 0)
+total=$(cat "/sys/class/block/${DISK#/dev/}/size")
+from=$(( start + WANT )); to=$(( total - 34 ))
+if [ "$start" -gt 0 ] && [ "$to" -gt "$from" ]; then
+  say "discard sectors $from-$to"
+  blkdiscard -f -o $(( from * 512 )) -l $(( (to - from) * 512 )) "$DISK" >&3 2>&1 || say "discard failed (harmless)"
+fi
+say "done"
+exit 0
