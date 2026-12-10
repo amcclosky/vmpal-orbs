@@ -122,8 +122,7 @@ these stayed the same. A daily job:
 
 ## Known gaps and risks
 
-- **Not built as a VM yet.** Expect fixes in the systemd, Docker and Amp steps on the first run.
-- **Compared with option C (`../provision-golden.sh`), B changes less than it seems.** C also
+- **Compared with option C (`provision-golden.sh`, retired; in Git history), B changes less than it seems.** C also
   installed every apt package from Debian 13 and ran Amp's slices, units and `amp-wayland` on Debian
   13's systemd, xwayland, dbus and Chromium. The Desktop, the agent driving Chrome and workload commands
   were verified on that. And B runs `install-tools.sh` unchanged, so Node, bun, rg, gh, uv, websocat and

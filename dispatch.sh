@@ -11,7 +11,7 @@
 #
 # Mapping onto VMPal:
 #   orb                -> a VM named $ORB_ID, an APFS clone of a golden VM (or of a snapshot VM)
-#   ORB_IMAGE          -> a golden VM built from that image (provision-golden.sh), see GOLDEN_FOR_IMAGE
+#   ORB_IMAGE          -> a golden VM built for that image (golden-b/build-golden-b.sh), see golden_for_image
 #   ORB_SNAPSHOT_ID    -> a shut-down VM named orb-snap-<id> (APFS clone, ~0 bytes until it diverges)
 #   pause (no snap)    -> vmpal suspend: memory AND disk kept, processes survive
 #   pause (snap)       -> stop bootstrap + scrub token, shut down, clone to orb-snap-<id>
@@ -24,7 +24,7 @@ CONF_DIR=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
 LOCK_DIR="$CONF_DIR/locks"
 SNAP_PREFIX=orb-snap-
 KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-20}
-DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden}
+DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-b}
 mkdir -p "$LOCK_DIR"
 
 log() { printf '[vmpal-orbs %s %s] %s\n' "${ORB_OPERATION:-?}" "${ORB_ID:-?}" "$*" >&2; }

@@ -1,6 +1,8 @@
 # Proposal: an Amp self-hosted orb provider on VMPal full VMs
 
 **Status:** working prototype, verified end to end with real Amp threads on this Mac (2026-12-09).
+These results came from option C (`provision-golden.sh` and the `orb-golden` VM). Option C is retired:
+`golden-b/` (VM `orb-golden-b`) replaced it, and the script survives only in Git history.
 
 ## End-to-end results (real threads on `vmpal-mini`)
 

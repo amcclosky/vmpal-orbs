@@ -13,10 +13,9 @@ Run Amp orbs as full VMPal VMs on this Mac (Apple Silicon), as the self-hosted o
 
 ## Where things are (all under ~/scratch/vmpal-orbs/)
 - `dispatch.sh`: the provider's lifecycle script (spawn/pause/delete). Spawn = APFS clone of a golden VM
-  (env `DEFAULT_GOLDEN`, else `orb-golden`), write ORB_TOKEN/AMP_URL, start `amp-headless-bootstrap`.
+  (env `DEFAULT_GOLDEN`, else `orb-golden-b`), write ORB_TOKEN/AMP_URL, start `amp-headless-bootstrap`.
   Pause = VMPal suspend (memory kept), or a project snapshot VM when Amp asks for one.
 - `seal-identity.sh`: resets machine-id, SSH host keys, Docker engine ID, env files before cloning.
-- `provision-golden.sh`: option C, the old golden VM (`orb-golden`) built from the exported orb image.
 - `golden-b/`: **option B, current**. Debian 13 (VMPal OS) + Ansible recipe rebuilt from the orb image's
   build history; only Amp's own pieces (rootfs layer, install-tools.sh, amp-wayland, smoke test) are
   taken from the image by layer digest. `README.md` there explains everything; `build-golden-b.sh <vm>
@@ -24,7 +23,8 @@ Run Amp orbs as full VMPal VMs on this Mac (Apple Silicon), as the self-hosted o
   Amp changes what B depends on.
 - `compare/`: `orb-inventory.sh` (run in an orb: sys|env|svc|pkgs|mem|after) and `FINDINGS.md`
   (Amp-hosted a1.small/a1.medium vs vmpal-mini).
-- `PROPOSAL.md`: the original proposal and end-to-end results (from option C).
+- `PROPOSAL.md`: the original proposal and end-to-end results (from option C, now retired: its
+  `provision-golden.sh` and `orb-golden` VM are gone; the script is in Git history).
 - `orb-lifecycle-test/`: a test project with `.agents/setup`, `.agents/resume`, a service and portal.
 
 ## Current state
@@ -58,10 +58,14 @@ Run Amp orbs as full VMPal VMs on this Mac (Apple Silicon), as the self-hosted o
   needs the user's OK (it changes the Mac's firewall).
 - Smaller differences in `compare/FINDINGS.md`: /tmp is tmpfs in our orbs (disk on hosted), LLMNR on,
   ~300 GNOME packages from VMPal's desktop installer, guest sees a 922 GB disk capped at 64 GB.
-- `orb-golden` (option C) still has the swap partition and the soft-limit hang; B replaces it.
-- Many test VMs and threads exist (`amp-*`, `orb-snap-*`, `fedora-test*`, `amp-test-0001`,
-  `orb-agentos*`). Don't delete VMs without asking; deleting a thread in Amp makes the provider delete
-  its orb.
+
+## Cleanup on 2026-12-10
+Every VM except `orb-golden-b` was deleted: `orb-golden`, all test orbs (`amp-*`), snapshot VMs
+(`orb-snap-*`), `amp-test-0001`, `fedora-test*` and `orb-agentos*`. Their 12 test threads are archived,
+not deleted; a message to one makes the provider clone a fresh orb from `orb-golden-b`. The
+orb-lifecycle-test project's snapshot record in Amp was deleted too (`amp projects snapshots delete`),
+so its next thread runs `.agents/setup` from `orb-golden-b`. Deleting a thread in Amp makes the provider
+delete its orb.
 
 ## Rules the user set
 Don't delete VMs, change firewall or account settings, or publish anything without asking. Keep the
