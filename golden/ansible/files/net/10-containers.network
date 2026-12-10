@@ -1,0 +1,7 @@
+# Docker's veths and bridges are Docker's: without this, VMPal Tools' 20-vmpal.network (Type=ether)
+# runs DHCP on each veth and it never joins docker0.
+[Match]
+Kind=veth bridge
+
+[Link]
+Unmanaged=yes

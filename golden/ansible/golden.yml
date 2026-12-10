@@ -304,7 +304,13 @@
               src="$py/bin/$b"; [ -e "$src" ] || src="$py/bin/$(echo $b | sed 's/^python$/python3/; s/^pip$/pip3/')"
               [ -e "$src" ] && ln -sfn "$src" "/usr/local/bin/$b"
             done
+            # Its standard library and headers where the image has them: a venv records
+            # home = /usr/local/bin and finds neither through the links above.
+            install -d /usr/local/lib /usr/local/include
+            ln -sfn "$py/lib/python$v" "/usr/local/lib/python$v"
+            ln -sfn "$py/include/python$v" "/usr/local/include/python$v"
             /usr/local/bin/python3 --version
+            d=$(mktemp -d); /usr/local/bin/python3 -m venv "$d/v" && "$d/v/bin/python" -c "import encodings"; rm -rf "$d"
           changed_when: false
 
         - name: pip and certifi as the image upgrades them (img 20)
@@ -495,19 +501,22 @@
         - name: Folder for the wait-online drop-in
           ansible.builtin.file: { path: /etc/systemd/system/systemd-networkd-wait-online.service.d, state: directory, mode: "0755" }
 
-        - name: Its unit, tap0's DHCP, and a wait-online that waits for tap0 only
+        # VMPal Tools' 20-vmpal.network matches Type=ether, which takes in tap0 and Docker's veths: it
+        # ran DHCP on the veths, so they never joined docker0 and containers had no network. 10- sorts first.
+        - name: Its unit, tap0's DHCP, Docker's links left alone, and a wait-online that waits for tap0 only
           ansible.builtin.copy:
             src: "files/net/{{ item.src }}"
             dest: "{{ item.dest }}"
             mode: "0644"
           loop:
             - { src: gvforwarder.service, dest: /etc/systemd/system/gvforwarder.service }
-            - { src: 30-tap0.network, dest: /etc/systemd/network/30-tap0.network }
+            - { src: 10-tap0.network, dest: /etc/systemd/network/10-tap0.network }
+            - { src: 10-containers.network, dest: /etc/systemd/network/10-containers.network }
             - { src: wait-online-tap0.conf, dest: /etc/systemd/system/systemd-networkd-wait-online.service.d/tap0.conf }
 
         - name: The prototype's names, from an older VM
           ansible.builtin.file: { path: "{{ item }}", state: absent }
-          loop: [/etc/systemd/network/30-gv-tap0.network, /usr/local/sbin/dhclient]
+          loop: [/etc/systemd/network/30-gv-tap0.network, /etc/systemd/network/30-tap0.network, /usr/local/sbin/dhclient]
 
         - name: Enable it (it starts at the next boot, once the vsock forward exists)
           ansible.builtin.systemd_service:

@@ -31,7 +31,9 @@ orb VM (network off)                        this Mac
   gvisor-tap-vsock v0.9.1 moves tap0's Ethernet frames to vsock port 1024 and redials every second if
   the proxy restarts. systemd-networkd runs DHCP on tap0. A drop-in makes `systemd-networkd-wait-online`
   wait for tap0 only: VMPal leaves its own card with no carrier, and waiting for it stalled Amp's
-  bootstrap for 2 minutes.
+  bootstrap for 2 minutes. `10-containers.network` leaves Docker's veths and bridges to Docker:
+  VMPal Tools' `20-vmpal.network` matches every Ethernet link and ran DHCP on them, so containers on
+  Docker's default bridge had no network, on VMPal's network too.
 - **The VM's settings**: `golden/build.sh` seals the golden with `--network off --vsock-forward
   1024:<socket>:to-mac`. Clones keep both, so every orb and project snapshot has them.
 - **On the Mac** (`netproxy/`): each connection is one VM and gets its own gVisor network stack with
