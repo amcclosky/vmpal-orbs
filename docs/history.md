@@ -9,6 +9,10 @@ Decisions that shaped vmpal-mini, newest first. Git history has the removed scri
   favour of a filtering proxy over vsock. A prototype on one VM ran bootstrap, git, npm, pip, apt,
   Docker, the Desktop with Chromium and a portal, and every private range was refused. The production
   version gives each orb its own network stack and was hardened after an independent review.
+- **`orb-golden-20261210`** is the first golden built with the network over vsock. Its tests found
+  two older bugs, both fixed in the recipe: Docker containers on the default bridge had no network
+  (VMPal Tools' networkd file ran DHCP on Docker's veths), and `python3 -m venv` found no standard
+  library.
 - **Orb types** follow Amp's a1 sizes, with a capacity limit for this Mac (README).
 - **Repo restructured**: `golden-b/` became `golden/`, the scripts moved into `provider/`, and the
   launchd plists are in the repo. HANDOFF.md, PROPOSAL.md and FINDINGS.md became the README and

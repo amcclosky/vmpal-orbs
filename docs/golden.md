@@ -5,6 +5,12 @@
 registry, layer by layer, without Docker. The build passes Amp's own smoke test, and a second run
 changes nothing.
 
+**Current build: `orb-golden-20261210`**, built from this recipe in 13 minutes with the network over
+vsock. Two orbs cloned from it ran at once (a1.medium and a1.small) and passed all 31 checks in
+`tools/orb-check.sh`, then two real threads ran a portal, an npm project, the Desktop with
+agent-browser, and Terminal's pieces. The provider still uses `orb-golden-b-new` until the user
+switches `DEFAULT_GOLDEN`.
+
 Tested on real vmpal-mini threads: git 2.53, Node 26.13.1, Python 3.11.6, Docker, the Desktop with
 Chromium installed at first start and driven by agent-browser, Terminal's websocat, ssh and tmux,
 `.agents/setup` with a project snapshot, a portal, and every check in `amp-validate-workload-cgroups`
