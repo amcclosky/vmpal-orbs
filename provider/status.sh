@@ -82,7 +82,7 @@ else
 import json, math, sys
 max_cpus, max_mem, keep = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 pools = [a.split("=", 1) for a in sys.argv[4:]]  # name=snapshot prefix, one per provider
-vms = json.loads(sys.stdin.read())["vms"]
+vms = [v for v in json.loads(sys.stdin.read())["vms"] if v.get("kind") != "computer"]  # VMPal lists remote computers too
 running = [v for v in vms if v["state"] not in ("stopped", "suspended")]
 cpus = sum(v["cpuCount"] for v in running)
 mem = math.ceil(sum(v["memoryGB"] for v in running))

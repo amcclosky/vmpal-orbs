@@ -67,7 +67,8 @@ in_use() {
 import json, math, sys
 c = m = 0
 for v in json.load(sys.stdin)["vms"]:
-    if v["name"] != sys.argv[1] and v["state"] not in ("stopped", "suspended"):
+    # VMPal also lists remote computers (kind "computer"), which have no size here.
+    if v.get("kind") != "computer" and v["name"] != sys.argv[1] and v["state"] not in ("stopped", "suspended"):
         c += v["cpuCount"]; m += v["memoryGB"]
 print(c, math.ceil(m))' "$1"
 }
