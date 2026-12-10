@@ -39,25 +39,27 @@ minutes (10 for a snapshot pause).
 
 ## Orb types and this Mac's limits
 
-`provider/orb-types` maps Amp's built-in sizes. No `ORB_TYPE` means a1.medium, Amp's default.
+`provider/orb-types` has three types, the same sizes as Amp's built-in a1.small, a1.medium and
+a1.large. No `ORB_TYPE` means medium.
 
-| Type | Amp-hosted | vmpal-mini |
+| Type | vmpal-mini | Amp-hosted equivalent |
 |---|---|---|
-| a1.tiny | 1 CPU, 2 GB | 2 CPUs, 4 GB (VMPal's smallest VM) |
-| a1.small | 2 CPUs, 4 GB | 2 CPUs, 4 GB |
-| a1.medium | 4 CPUs, 8 GB | 4 CPUs, 8 GB |
-| a1.large | 8 CPUs, 16 GB | 8 CPUs, 16 GB |
-| a1.xxlarge, a1.3xlarge | 16 CPUs, 32 or 44 GB | Refused: more than this Mac has |
+| small | 2 CPUs, 4 GB (VMPal's smallest VM) | a1.small |
+| medium (default) | 4 CPUs, 8 GB | a1.medium |
+| large | 8 CPUs, 16 GB | a1.large |
+
+Any other type fails with the list of types this Mac runs. Amp's a1.xxlarge and a1.3xlarge (16 CPUs,
+32 or 44 GB) don't fit this Mac.
 
 Disk is 64 GB per orb (the guest sees 57.6 GB), where Amp-hosted orbs have 60 GB.
 
 This Mac has 12 CPUs and 32 GB. Every start, fresh or resumed, counts what all running VMs use (orbs,
 golden builds, the user's own VMs) and fails with a clear message when the total would pass **12 CPUs
-or 24 GB**, leaving 8 GB for macOS. That allows three a1.medium orbs at once, or six a1.small.
+or 24 GB**, leaving 8 GB for macOS. That allows three medium orbs at once, or six small.
 Suspended orbs use no memory and don't count. `MAX_ORB_CPUS` and `MAX_ORB_MEMORY_GB` in
 `provider/run.sh`'s environment change the limits.
 
-Amp only sends a type the provider lists. Add the four names in Amp's **Settings → Orbs**, on
+Amp only sends a type the provider lists. Add the three names in Amp's **Settings → Orbs**, on
 vmpal-mini's Edit dialog; Amp's API can't set them.
 
 ## Set up this Mac

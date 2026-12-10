@@ -6,7 +6,7 @@ registry, layer by layer, without Docker. The build passes Amp's own smoke test,
 changes nothing.
 
 **Current build: `orb-golden-20261210`**, built from this recipe in 13 minutes with the network over
-vsock. Two orbs cloned from it ran at once (a1.medium and a1.small) and passed all 31 checks in
+vsock. Two orbs cloned from it ran at once (medium and small) and passed all 31 checks in
 `tools/orb-check.sh`, then two real threads ran a portal, an npm project, the Desktop with
 agent-browser, and Terminal's pieces. The provider still uses `orb-golden-b-new` until the user
 switches `DEFAULT_GOLDEN`.

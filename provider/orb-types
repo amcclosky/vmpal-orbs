@@ -1,9 +1,6 @@
-# Orb types: <Amp type name> <CPUs> <memory GB>. Names match Amp's built-in orb sizes, so a type
-# added in Amp's Settings → Orbs under the same name gets the same machine here.
-# VMPal's smallest VM is 2 CPUs and 4 GB, so a1.tiny (1 CPU, 2 GB on Amp) is the same as a1.small.
-# a1.xxlarge (16, 32) and a1.3xlarge (16, 44) don't fit this Mac (12 CPUs, 32 GB): they're refused.
-# No ORB_TYPE means a1.medium, Amp's default.
-a1.tiny    2  4
-a1.small   2  4
-a1.medium  4  8
-a1.large   8 16
+# Orb types: <name> <CPUs> <memory GB>. Add the same names in Amp's Settings → Orbs (vmpal-mini's
+# Edit dialog); Amp sends the name as ORB_TYPE. They're the sizes of Amp's a1.small, a1.medium and
+# a1.large. No ORB_TYPE means medium. Bigger types don't fit this Mac (12 CPUs, 32 GB).
+small   2  4
+medium  4  8
+large   8 16

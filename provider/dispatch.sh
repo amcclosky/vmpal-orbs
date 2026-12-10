@@ -13,7 +13,7 @@
 #   orb                -> a VM named $ORB_ID, an APFS clone of a golden VM (or of a snapshot VM)
 #   ORB_IMAGE          -> a golden VM built for that image (golden/build.sh), see golden_for_image
 #   ORB_SNAPSHOT_ID    -> a shut-down VM named orb-snap-<id> (APFS clone, ~0 bytes until it diverges)
-#   ORB_TYPE           -> CPUs and memory from provider/orb-types (Amp's a1.* sizes; none: a1.medium).
+#   ORB_TYPE           -> CPUs and memory from provider/orb-types (small, medium, large; none: medium).
 #                         A start that would take this Mac's running VMs past MAX_ORB_CPUS or
 #                         MAX_ORB_MEMORY_GB fails with exit 3 and says so.
 #   pause (no snap)    -> vmpal suspend: memory AND disk kept, processes survive
@@ -30,7 +30,7 @@ SNAP_PREFIX=orb-snap-
 KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-20}
 DEFAULT_GOLDEN=${DEFAULT_GOLDEN:-orb-golden-b-new}
 ORB_TYPES=${ORB_TYPES:-"$HERE/orb-types"}
-DEFAULT_TYPE=a1.medium
+DEFAULT_TYPE=medium
 # What every running VM on this Mac together may use (12 CPUs, 32 GB): 8 GB stays with macOS.
 MAX_ORB_CPUS=${MAX_ORB_CPUS:-12}
 MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
