@@ -1,23 +1,22 @@
-# Golden VM, option B: our own recipe, Amp's pieces by layer
+# The golden VM
 
-This builds the VMPal golden VM for Amp orbs from **Debian 13 packages and upstream releases**,
-following Amp's orb image step by step. Only Amp's own pieces come from the image, and they are taken
-from its registry layer by layer, without Docker.
+`golden/` builds the VM every orb is cloned from. It follows Amp's orb image step by step with
+**Debian 13 packages and upstream releases**, and takes only Amp's own pieces from the image's
+registry, layer by layer, without Docker. The build passes Amp's own smoke test, and a second run
+changes nothing.
 
-**Status: rebuilt and tested (2026-12-10) as the VM `orb-golden-b-new`**, with the changes below that
-match Amp-hosted orbs more closely; it is the provider's golden, and `orb-golden-b` (2026-12-09) is
-kept as the fallback. The build passes Amp's own smoke test, and a second run changes nothing. Real vmpal-mini
-threads on clones of it ran: git 2.53, Node 26.13.1, Python 3.11.6, Docker, the Desktop with
+Tested on real vmpal-mini threads: git 2.53, Node 26.13.1, Python 3.11.6, Docker, the Desktop with
 Chromium installed at first start and driven by agent-browser, Terminal's websocat, ssh and tmux,
-`.agents/setup` and a project snapshot, a portal, and every check in `amp-validate-workload-cgroups`
-except its `envd.service` check (E2B's in-sandbox daemon, which only Amp-hosted orbs have) and the
-MemoryHigh check (below). Found and fixed while building: a fresh VM runs apt at first start (VMPal
-Tools), so the build waits for the apt lock; Ansible needs apt's index refreshed before installing from
-backports; and VMPal OS's installer adds a swap partition, which stopped `amp-workload.slice`'s memory
-limit from OOM-killing (it swapped instead), so the playbook turns swap off, as in Amp's orbs.
+`.agents/setup` with a project snapshot, a portal, and every check in `amp-validate-workload-cgroups`
+except `envd.service` (E2B's daemon, only on Amp-hosted orbs) and MemoryHigh (below).
+
+Found while building: a fresh VM runs apt at first start (VMPal Tools), so the build waits for apt's
+lock; Ansible needs apt's index refreshed before installing from backports; and VMPal OS's installer
+adds a swap partition, which made `amp-workload.slice` swap instead of OOM-killing, so the playbook
+turns swap off, as in Amp's orbs.
 
 **Matched to Amp-hosted orbs (2026-12-09 and 2026-12-10)**, after comparing with hosted a1.small and
-a1.medium orbs (`../compare/FINDINGS.md`), and checked on real threads:
+a1.medium orbs ([hosted-comparison.md](hosted-comparison.md)), and checked on real threads:
 - **Docker is installed but off at boot** (`docker_start: off`). `sudo systemctl start docker` starts it;
   the socket is open to `user`.
 - **No Chromium in the golden VM** (`apt_exclude`). `amp orb desktop ensure` installs it with apt on
@@ -31,7 +30,7 @@ a1.medium orbs (`../compare/FINDINGS.md`), and checked on real threads:
   only caps at the VM's disk limit (64 GB), so the guest saw a 922 GB root and would have hit the cap
   as I/O errors. The playbook stages an initramfs step that shrinks root to the limit minus 1 GiB
   (57.6 GB, `df` 56G), deletes the installer's swap partition after it and discards the freed space;
-  `build-golden-b.sh` restarts the VM once to run it, then the playbook removes the step. It refuses
+  `build.sh` restarts the VM once to run it, then the playbook removes the step. It refuses
   when anything but swap follows root.
 - **No GNOME** (tag `trim`). Every package not in Amp's list, ours (Docker, git, rsync, acl), a short
   list the VM needs to boot and run VMPal Tools (`apt_keep_system`), a few Recommends hosted orbs also
@@ -42,7 +41,7 @@ a1.medium orbs (`../compare/FINDINGS.md`), and checked on real threads:
 - **`/tmp` on the root disk** (`tmp.mount` masked), **no LLMNR or mDNS** in systemd-resolved, and **no
   apt-daily timers**, which took apt's lock while the agent installed packages.
 - **`/opt/git/bin` exists.** Amp puts the image's `/opt/git/bin` on the agent's PATH and links
-  `/usr/local/bin/git` to it at orb start. B links `/opt/git/bin/git` and `/opt/imagemagick/bin/magick`
+  `/usr/local/bin/git` to it at orb start. The golden links `/opt/git/bin/git` and `/opt/imagemagick/bin/magick`
   to Debian's git and magick.
 
 ## Files
@@ -53,8 +52,9 @@ a1.medium orbs (`../compare/FINDINGS.md`), and checked on real threads:
 | `upstream/` | (data) | What the last fetch saved (below). Regenerate it; don't edit it. |
 | `ansible/golden.yml` | in the VM | The recipe. Runs as root with `-c local`. Can be run again. |
 | `ansible/files/shrink-root-*` | in the VM | The initramfs hook and script that shrink root at one boot (tag `disk`). |
-| `build-golden-b.sh` | Mac | Creates or starts the VM, copies the recipe in, installs `ansible-core`, runs the playbook, restarts the VM once when the playbook asks (the root shrink) and finishes tag `disk`, removes Ansible, seals, shuts down. |
-| `../seal-identity.sh` | in the VM | Shared with option C. Installed as `/usr/local/sbin/seal-identity`. |
+| `ansible/files/net/` | in the VM | gvforwarder's unit, tap0's DHCP and the wait-online drop-in (tag `net`, [network.md](network.md)). |
+| `ansible/files/seal-identity` | in the VM | Installed as `/usr/local/sbin/seal-identity`: removes credentials and machine identity before a clone. |
+| `build.sh` | Mac | Creates or starts the VM with VMPal's network on, copies the recipe and `netproxy/bin/gvforwarder` in, installs `ansible-core`, runs the playbook, restarts the VM once for the root shrink, removes Ansible, seals, shuts down, and switches VMPal's network off with the vsock forward to vmpal-netproxy. |
 
 ## Where the definition comes from
 
@@ -82,9 +82,9 @@ Amp doesn't publish the image's Dockerfile: its labels point to the private `git
   - the build arguments and the Python version (3.11.6).
 - **`upstream/MANIFEST.json`**: the image digest and labels, and the digest of each layer taken.
 
-## Every image step, and what B does with it
+## Every image step, and what the golden does with it
 
-| Image steps | In Amp's image | In B |
+| Image steps | In Amp's image | In the golden |
 |---|---|---|
 | 1-5, 8 | Debian 12 buildpack-deps: compilers and dev libraries | **Same package list**, resolved to Debian 13 names (`t64` renames found automatically; `libncurses5-dev` → `libncurses-dev`) |
 | 9-17, 20 | Python 3.11.6 built from source into `/usr/local`, pip upgraded | `python_from: uv`: the **same version** from uv (python-build-standalone) in `/opt/python`, linked into `/usr/local/bin`, with no PEP 668 marker so `pip install` works as in the image. `python_from: debian` uses Debian's 3.13 instead |
@@ -102,22 +102,25 @@ Amp doesn't publish the image's Dockerfile: its labels point to the private `git
 | 48-49 | rootfs layer, Chromium path for agent-browser, units enabled | **Verbatim**, the same `jq` edit, `amp-headless-env.path` and websocat on |
 | 50-51 | The `amp` binary built in Amp's CI, links, `prepared-headless-release` | `amp` from `ampcode.com/install.sh` (it updates itself at each orb start anyway), the same links and marker |
 | 52-53 | Smoke test | Run at the end, unchanged except that its browser check is left out (no Chromium until the Desktop starts) |
-| (none) | | **Ours:** `multi-user.target`, empty env files, `amp-headless-bootstrap` left off (`dispatch.sh` starts it), `seal-identity`; VMPal OS's desktop packages purged, root shrunk to the disk limit, `/tmp` on disk, no LLMNR, no apt-daily timers |
+| (none) | | **Ours:** `multi-user.target`, empty env files, `amp-headless-bootstrap` left off (`dispatch.sh` starts it), `seal-identity`, the network over vsock (tag `net`); VMPal OS's desktop packages purged, root shrunk to the disk limit, `/tmp` on disk, no LLMNR, no apt-daily timers |
 
 ## Build
 
 ```sh
-cd ~/scratch/vmpal-orbs/golden-b
-./fetch-upstream.py                          # refresh upstream/ (about 6 MB)
-./build-golden-b.sh orb-golden-b --create    # new VM, about 64 GB disk limit, 4 CPUs, 8 GB
+golden/fetch-upstream.py                       # refresh golden/upstream/ (about 6 MB)
+golden/build.sh orb-golden-<date> --create     # new VM: 64 GB disk limit, 4 CPUs, 8 GB
 ```
 
 A full build takes about 13 minutes: 6 to install VMPal OS, 6 for the playbook, and one restart of
 about 20 s for the root shrink.
 
-Then check it in a real orb before the provider uses it:
+vmpal-netproxy must be running (`launchd/install.sh`) for a VM built this way to reach anything.
 
-1. Point `~/.config/vmpal-orbs/goldens` at it for one image, or clone it by hand and spawn into it:
+## Test a golden on real threads
+
+Check it in a real orb before the provider uses it:
+
+1. Clone it by hand and spawn into it:
    an orb's VM is named `amp-` plus its thread's ID without `T-`, and `dispatch.sh` starts a VM that
    already exists instead of cloning the golden. So `vmpal clone <new golden> --name amp-<id>`, then a
    message to that (unarchived) thread runs it on the new golden while every other thread keeps the
@@ -134,7 +137,7 @@ Then check it in a real orb before the provider uses it:
 ./fetch-upstream.py --check     # exit 0: unchanged; 10: Amp changed its orb runtime
 ```
 
-`--check` compares what B depends on: the four layers (install-tools, rootfs, amp-wayland, smoke-test),
+`--check` compares what the golden depends on: the four layers (install-tools, rootfs, amp-wayland, smoke-test),
 and every build step and `ENV` of the image except the base image's own files, so any change to Amp's
 Dockerfile counts. It ignores the image digest, which changes with every Amp release because the image
 carries the `amp` binary: during the day this was written the digest changed three times while all of
@@ -142,30 +145,28 @@ these stayed the same. A daily job:
 
 1. `--check` exits 10;
 2. `./fetch-upstream.py`;
-3. `./build-golden-b.sh orb-golden-b-new --create`;
+3. `golden/build.sh orb-golden-<date> --create`;
 4. the real-orb check;
-5. swap `goldens`, and keep the previous golden VM until the new one has served real threads.
+5. set `DEFAULT_GOLDEN` in `provider/run.sh`, restart the provider, and keep the previous golden VM
+   until the new one has served real threads.
 
 ## Known gaps and risks
 
-- **Compared with option C (`provision-golden.sh`, retired; in Git history), B changes less than it seems.** C also
-  installed every apt package from Debian 13 and ran Amp's slices, units and `amp-wayland` on Debian
-  13's systemd, xwayland, dbus and Chromium. The Desktop, the agent driving Chrome and workload commands
-  were verified on that. And B runs `install-tools.sh` unchanged, so Node, bun, rg, gh, uv, websocat and
-  Nix in `/usr/local` are exactly Amp's. What B actually changes:
-  - git from Debian's trixie-backports (2.53 today, tracks upstream within a release or two) instead of Amp's 2.55;
+- **Where the golden differs from Amp's image.** It runs `install-tools.sh` unchanged, so Node, bun,
+  rg, gh, uv, websocat and Nix in `/usr/local` are exactly Amp's. It differs in:
+  - git from Debian's trixie-backports (2.53 today) instead of Amp's 2.55;
   - ImageMagick 7.1.1 (Debian) instead of 7.1.2;
   - Python 3.11.6 from python-build-standalone instead of Amp's own build (same version);
-  - the build no longer copies Debian 12 binaries out of the image, except `amp-wayland`.
-- **Compared with Amp-hosted orbs**, B, like C, has Debian 13's ffmpeg, tmux, Chromium and libraries
+  - no Debian 12 binaries copied out of the image, except `amp-wayland`.
+- **Compared with Amp-hosted orbs**, the golden has Debian 13's ffmpeg, tmux, Chromium and libraries
   where Amp has Debian 12's. A project's `.agents/setup` that pins a Debian 12 package version would
   notice.
-- **`install-tools.sh` is run as it comes.** If Amp changes it in a way that depends on a step B
+- **`install-tools.sh` is run as it comes.** If Amp changes it in a way that depends on a step the golden
   replaces, it fails loudly: it checks every version it installs.
 - **The root shrink assumes VMPal OS's layout** (EFI, root, then swap at the end of the disk). It stops
   with an error if anything but swap follows root, and skips itself at boot unless the root file
   system's UUID matches. The initramfs logs to `/run/initramfs/amp-orb-shrink-root.log`.
 - **The trim keeps only what the recipe names.** A package a project's `.agents/setup` expects from
   VMPal OS's desktop install (none of Amp's image has) would be missing; `apt-get install` brings it back.
-- **The rootfs layer is Amp's internals.** A new unit or helper may need a package B doesn't install.
+- **The rootfs layer is Amp's internals.** A new unit or helper may need a package the golden doesn't install.
   `--check` flags the change; the smoke test and the real-orb check are what show whether it matters.

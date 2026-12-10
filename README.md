@@ -1,0 +1,105 @@
+# vmpal-mini: Amp orbs as VMPal VMs on this Mac
+
+vmpal-mini is a self-hosted [Amp orb provider](https://ampcode.com/docs/orbs/self-hosted). Each Amp
+orb is a full Linux VM in VMPal, cloned from a golden VM built to match Amp's own orb image. An orb
+reaches the internet only through vmpal-netproxy, which refuses this Mac, the LAN and Tailscale.
+
+What a VM gives an orb that a container can't: a real kernel, systemd as PID 1, a Docker daemon, and
+memory kept across pause and resume.
+
+## How it fits together
+
+| Piece | Runs on | What it does |
+|---|---|---|
+| `provider/run.sh` | Mac, launchd agent `com.amcclosky.vmpal-orbs.provider` | Runs `amp orb provider provider/dispatch.sh` with the provider token |
+| `provider/dispatch.sh` | Mac, once per job | Spawns, pauses and deletes orb VMs (below) |
+| `provider/orb-types` | (data) | Amp's orb sizes as CPUs and memory |
+| `netproxy/` | Mac, launchd agent `com.amcclosky.vmpal-orbs.netproxy` | The orbs' only network: a gVisor stack per orb that forwards only to public internet addresses ([docs/network.md](docs/network.md)) |
+| `golden/` | Mac, builds a VM | Builds the golden VM from Debian 13 and Amp's image, guest network included ([docs/golden.md](docs/golden.md)) |
+| `launchd/` | Mac | The two agents' plists and `install.sh` |
+| `tools/orb-inventory.sh` | in an orb | Prints a comparable inventory of an orb ([docs/hosted-comparison.md](docs/hosted-comparison.md)) |
+| `orb-lifecycle-test/` | (separate repo) | A test project with `.agents/setup`, a service and a portal |
+
+### Amp's jobs, as VMPal operations
+
+| Amp | vmpal-mini |
+|---|---|
+| Orb `ORB_ID` | A VM named `$ORB_ID` (`amp-<thread id without T->`), an APFS clone of the golden VM |
+| `spawn`, new | Clone, set CPUs and memory for `ORB_TYPE`, start (if this Mac has room), set the hostname, start Amp's `amp-headless-bootstrap.service` with `ORB_TOKEN` |
+| `spawn`, existing | Start it (a suspended VM resumes with its memory), restart the bootstrap |
+| `pause` | `vmpal suspend`: memory and disk kept, processes survive |
+| `pause` with `ORB_SNAPSHOT_ID` | Seal (credentials and machine identity removed), shut down, clone to `orb-snap-<id>`; the newest 20 are kept |
+| `spawn` with `ORB_SNAPSHOT_ID` | Clone from `orb-snap-<id>` instead of the golden |
+| `delete` | `vmpal delete --force --permanently` |
+| `ORB_IMAGE` | Every image maps to the arm64 golden (`DEFAULT_GOLDEN`, or `~/.config/vmpal-orbs/goldens`) |
+
+Every job is idempotent and holds a per-orb lock, so Amp's retries are safe. Measured: a new orb
+spawns in 5 to 6 s, a resume takes about 10 s, a snapshot pause 2 to 3 s, a delete 1 s. Amp allows 5
+minutes (10 for a snapshot pause).
+
+## Orb types and this Mac's limits
+
+`provider/orb-types` maps Amp's built-in sizes. No `ORB_TYPE` means a1.medium, Amp's default.
+
+| Type | Amp-hosted | vmpal-mini |
+|---|---|---|
+| a1.tiny | 1 CPU, 2 GB | 2 CPUs, 4 GB (VMPal's smallest VM) |
+| a1.small | 2 CPUs, 4 GB | 2 CPUs, 4 GB |
+| a1.medium | 4 CPUs, 8 GB | 4 CPUs, 8 GB |
+| a1.large | 8 CPUs, 16 GB | 8 CPUs, 16 GB |
+| a1.xxlarge, a1.3xlarge | 16 CPUs, 32 or 44 GB | Refused: more than this Mac has |
+
+Disk is 64 GB per orb (the guest sees 57.6 GB), where Amp-hosted orbs have 60 GB.
+
+This Mac has 12 CPUs and 32 GB. Every start, fresh or resumed, counts what all running VMs use (orbs,
+golden builds, the user's own VMs) and fails with a clear message when the total would pass **12 CPUs
+or 24 GB**, leaving 8 GB for macOS. That allows three a1.medium orbs at once, or six a1.small.
+Suspended orbs use no memory and don't count. `MAX_ORB_CPUS` and `MAX_ORB_MEMORY_GB` in
+`provider/run.sh`'s environment change the limits.
+
+Amp only sends a type the provider lists. Add the four names in Amp's **Settings → Orbs**, on
+vmpal-mini's Edit dialog; Amp's API can't set them.
+
+## Set up this Mac
+
+```sh
+brew install go                      # netproxy's build
+netproxy/build.sh                    # vmpal-netproxy (Mac) and gvforwarder (guest), tests first
+golden/build.sh orb-golden-<date> --create   # about 15 minutes; see docs/golden.md
+# the provider token from Amp's Settings → Orbs, in ~/.config/vmpal-orbs/provider-token (mode 600)
+launchd/install.sh                   # both agents; re-run after changing a plist or the netproxy build
+```
+
+`provider/run.sh` sets `DEFAULT_GOLDEN`. Test a new golden on real threads before pointing it there
+([docs/golden.md](docs/golden.md#test-a-golden-on-real-threads)).
+
+## Operate
+
+| Task | Command |
+|---|---|
+| Status | `launchctl print gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (or `.netproxy`) |
+| Restart | `launchctl kickstart -k gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` |
+| Stop | `launchctl bootout gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` |
+| Logs | `~/Library/Logs/vmpal-orbs/provider.log`, `~/Library/Logs/vmpal-orbs/netproxy.log` |
+| VMs | `/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli list` |
+
+Run one provider only: two on the same token each start their own orbs. The provider updates amp and
+restarts itself. Restarting netproxy cuts every orb's connections for a few seconds; the orbs
+reconnect on their own.
+
+Never print `~/.config/vmpal-orbs/provider-token`.
+
+## Known gaps
+
+- **One Mac, no failover.** Project snapshots live only here.
+- **A snapshot pause loses that orb's memory.** VMPal clones only a shut-down VM. Only the pause that
+  saves a project snapshot pays this; Amp then runs `.agents/resume`.
+- **The golden is Debian 13 with Amp's image's pieces**, where Amp's image is Debian 12. Amp's smoke
+  test passes; `golden/fetch-upstream.py --check` says when Amp's image changes.
+- **Amp-hosted orbs set no MemoryHigh; Amp's bootstrap gives self-hosted ones one.** The golden
+  overrides it, so a runaway command is OOM-killed instead of throttled forever.
+- **No IPv6 and no ping** from orbs (netproxy forwards IPv4 TCP and UDP).
+- Don't test with `amp threads continue -x`: it runs on the local executor, not in the orb. Wake orb
+  threads from the web app or with a message.
+
+History: [docs/history.md](docs/history.md).

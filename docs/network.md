@@ -1,0 +1,85 @@
+# The orbs' network: vmpal-netproxy
+
+Orbs reach public internet addresses and nothing else. They can't reach this Mac, its LAN, Tailscale,
+cloud metadata or each other. An orb VM has VMPal's network card switched off, and all of its traffic
+goes over vsock to `vmpal-netproxy`, a Go program on the Mac that decides what each connection may
+reach.
+
+## Why not VMPal's network with a firewall
+
+VMPal's shared NAT lets a full VM reach the Mac (`192.168.64.1`, where Screen Sharing and rapportd
+answered) and the LAN router. Orbs run agent code with passwordless sudo, so a firewall inside the VM
+is no boundary. VMPal has no internet-only mode for full VMs, and `pf` rules on the Mac were rejected
+because they change this Mac's firewall for everything. Agent OS VMs are internet-only, but their NAT
+is built into VMPal's per-VM process and isn't available to full VMs, and Agent OS runs no systemd or
+Docker.
+
+VMPal does offer `--network off` and `--vsock-forward <port>:<socket>:to-mac`, which joins a guest
+vsock port to a Unix socket on the Mac. vmpal-netproxy is built on those two.
+
+## How a packet leaves an orb
+
+```
+orb VM (network off)                        this Mac
+  app → tap0 (192.168.127.2)
+      → gvforwarder ── vsock port 1024 ──→  VMPal ──→ ~/.local/state/vmpal-orbs/net.sock
+                                                         → vmpal-netproxy: this orb's own gVisor stack
+                                                           → filter → dial from the Mac → internet
+```
+
+- **In the guest** (recipe tag `net`, `golden/ansible/files/net/`): `gvforwarder` from
+  gvisor-tap-vsock v0.9.1 moves tap0's Ethernet frames to vsock port 1024 and redials every second if
+  the proxy restarts. systemd-networkd runs DHCP on tap0. A drop-in makes `systemd-networkd-wait-online`
+  wait for tap0 only: VMPal leaves its own card with no carrier, and waiting for it stalled Amp's
+  bootstrap for 2 minutes.
+- **The VM's settings**: `golden/build.sh` seals the golden with `--network off --vsock-forward
+  1024:<socket>:to-mac`. Clones keep both, so every orb and project snapshot has them.
+- **On the Mac** (`netproxy/`): each connection is one VM and gets its own gVisor network stack with
+  a DHCP server (gateway 192.168.127.1, guest 192.168.127.2). Every orb has the same addresses in its
+  own copy, so orbs can't see each other. The stack accepts every TCP connection and UDP flow the
+  guest opens, checks the destination, and dials it from the Mac.
+
+## What an orb may reach
+
+`netproxy/filter.go` allows public unicast IPv4 only. Refused:
+
+| Range | Why |
+|---|---|
+| 10/8, 172.16/12, 192.168/16 | Private: the LAN, VMPal's 192.168.64 and 192.168.128 networks, the proxy's own subnet |
+| 100.64/10 | Carrier-grade NAT, including Tailscale and 100.100.100.100 |
+| 127/8, 0/8 | Loopback, "this network" |
+| 169.254/16 | Link-local, cloud metadata |
+| 224/4, 240/4 | Multicast, reserved, broadcast |
+| 192.0.0/24, 192.0.2/24, 198.18/15, 198.51.100/24, 203.0.113/24 | Reserved and documentation |
+| This Mac's own addresses | A Mac with a public address would otherwise be reachable (re-read every 5 s) |
+
+DNS sent to the gateway goes to 8.8.8.8 (`-dns`), never to the Mac's resolver, which would answer
+tailnet and LAN names. The proxy only dials IP addresses, never names. No IPv6 (the stack has no IPv6)
+and no ICMP: `ping` gets no answer. A refused TCP connection gets a reset at once, not a timeout.
+
+## Limits a hostile guest can't pass
+
+| Limit | Default | Why |
+|---|---|---|
+| Open TCP connections and UDP flows per orb | 512 (`-max-flows`) | One orb can't take every socket |
+| The same, all orbs together | 2048 (`-max-flows-total`) | The proxy's own file descriptors (limit 65,536) |
+| TCP buffers per flow | 256 KiB each way | gVisor's 1 MiB default let one orb pin about 2 GiB |
+| Frames | From the guest's MAC to the gateway or broadcast, at most MTU 1500 | Upstream's switch learned every spoofed source MAC, without limit |
+| Refusal log lines | 20 a minute per orb, then a count | A scan can't fill the log; gvisor-tap-vsock's own logging is off |
+| On disconnect | The orb's stack is destroyed and its host sockets closed | A server that never closes can't hold sockets after the orb has gone |
+
+An independent review found the last four problems; all are fixed.
+
+## Operate
+
+- launchd agent `com.amcclosky.vmpal-orbs.netproxy` (`launchd/netproxy.plist`, installed by
+  `launchd/install.sh`), socket mode 0600 in a 0700 folder.
+- Log `~/Library/Logs/vmpal-orbs/netproxy.log`: one line per orb connect and disconnect, named by
+  VM (`amp-01a25e54-…#3: connected`), and refused connections. `-log-allowed` logs every connection.
+- `netproxy/build.sh` runs the filter's tests and builds both ends. After a rebuild, `launchd/install.sh
+  netproxy` doesn't restart an unchanged plist: use `launchctl kickstart -k
+  gui/$(id -u)/com.amcclosky.vmpal-orbs.netproxy`. Orbs lose their connections for a few seconds and
+  gvforwarder redials.
+- A VM made before the netproxy (VMPal's network on) still has VMPal's NAT. Move it with `vmpal set <vm>
+  --network off --vsock-forward 1024:$HOME/.local/state/vmpal-orbs/net.sock:to-mac` and the guest files
+  from tag `net`.
