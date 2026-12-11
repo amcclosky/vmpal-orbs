@@ -9,6 +9,7 @@ shares the one machine. Amp's orb runtime is Linux-only, so macOS orbs aren't su
 ```sh
 runner/mac-runner.sh create [<name>]   # clone the macOS golden, set it up, sign in, start the runner
 runner/mac-runner.sh login  [<name>]   # sign in again (a device link), restart the runner
+runner/mac-runner.sh xcode  [<name>]   # install this Mac's Xcode and an iOS Simulator runtime
 runner/mac-runner.sh start  [<name>]   # boot the VM; the runner starts with it
 runner/mac-runner.sh stop   [<name>]   # shut it down; the runner goes offline
 runner/mac-runner.sh status [<name>]   # VM state, `amp runner list` and the runner's log
@@ -19,8 +20,9 @@ runner/mac-runner.sh delete [<name>]   # delete the VM, and its Amp sign-in with
 
 ## What `create` does
 
-1. Clones `macos-orb-research-golden` (`MAC_RUNNER_GOLDEN`): macOS 27.2.1, Command Line Tools,
-   the Amp CLI, passwordless sudo. A clone is instant and shares the golden's disk.
+1. Clones `macos-orb-research-golden` (`MAC_RUNNER_GOLDEN`): macOS 27.2.1, Xcode 27.2 with the
+   iOS 27.2 Simulator runtime, the Amp CLI, passwordless sudo, a 128 GB disk limit. A clone is
+   instant and shares the golden's disk.
 2. Sizes it at 4 CPUs and 8 GB (`MAC_RUNNER_CPUS`, `MAC_RUNNER_MEMORY_GB`) and starts it only if
    all running VMs together stay within the provider's 12 CPUs and 24 GB (`MAX_ORB_CPUS`,
    `MAX_ORB_MEMORY_GB`), so live orbs keep room.
@@ -33,6 +35,33 @@ runner/mac-runner.sh delete [<name>]   # delete the VM, and its Amp sign-in with
 
 Threads start in `~/code` or any Git checkout up to two levels beneath it. Clone a repository there
 (from a thread, or `vmpal exec`) and it shows up in the picker. The runner updates itself.
+
+## Xcode and the iOS Simulator
+
+`xcode` installs Xcode and an iOS Simulator runtime in a VM, taking both from this Mac, so no Apple
+ID is needed: it packs `/Applications/Xcode.app` (`XCODE_APP`) with `ditto`, downloads the iOS
+runtime that Xcode pairs with (`xcodebuild -downloadPlatform iOS -exportPath`, cached in
+`~/Library/Caches/vmpal-orbs/xcode/<Xcode build>/`, about 8 GB; it installs on this Mac too, and
+Xcode may fetch a runtime for a single iPhone model alongside, which the script drops from the
+cache), copies both in, and runs
+`runner/guest/install-xcode.sh` there: it selects the Xcode, accepts its licence, runs
+`-runFirstLaunch` and imports the runtime. The runtime comes from this Mac because the golden has no
+network of its own (its network is the orbs' netproxy). Running it again skips what's there.
+
+To update the golden after updating Xcode on this Mac, with the golden shut down and room for it
+to run (it counts as one of the two macOS VMs):
+
+```sh
+runner/mac-runner.sh xcode macos-orb-research-golden
+runner/mac-runner.sh stop  macos-orb-research-golden
+```
+
+Runners made from it afterwards get the new Xcode; update a running one in place with
+`runner/mac-runner.sh xcode` (it has to have about 30 GB left under its disk limit; raise it with
+`vmpal set <name> --disk 128`), with no new sign-in. Make a test app with a Simulator in a thread
+on the runner: `xcrun simctl list devices available` lists the iPhones; `xcodebuild -scheme <app>
+-destination 'platform=iOS Simulator,name=iPhone 17' build`, then `xcrun simctl boot`, `install`
+and `launch`.
 
 ## Signing in
 
@@ -67,7 +96,8 @@ Two stricter options are in the repo, unused:
   its CPUs and memory back. Threads on it can overwrite each other in the same directory; use
   worktrees.
 - **One golden, built by hand** (see the macOS orb research): VMPal Tools needed two on-screen
-  privacy prompts. No Xcode, Homebrew, Node or tmux yet; install them in the VM as needed.
-- **The guest sees a 926 GiB disk**, capped at 64 GB by VMPal. Watch free space before big builds.
+  privacy prompts. No Homebrew, Node or tmux yet; install them in the VM as needed.
+- **The guest sees a 926 GiB disk**, capped at 128 GB by VMPal (Xcode and the iOS runtime take
+  about 25 GB of it). Watch free space with `vmpal info <name>` before big builds.
 - Apple's licence allows macOS VMs for development and testing, which one person's threads are.
   Don't share the runner with a workspace (`--share`) without checking that.

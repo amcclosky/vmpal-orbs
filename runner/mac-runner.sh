@@ -4,6 +4,7 @@
 #
 #   runner/mac-runner.sh create [<name>]   clone the macOS golden, start it, set it up, sign in
 #   runner/mac-runner.sh login  [<name>]   sign the runner in to Amp (a link to open), start it
+#   runner/mac-runner.sh xcode  [<name>]   install this Mac's Xcode and an iOS Simulator runtime
 #   runner/mac-runner.sh start  [<name>]   start the VM; the runner starts with it
 #   runner/mac-runner.sh stop   [<name>]   shut the VM down; the runner goes offline
 #   runner/mac-runner.sh status [<name>]   the VM's state and the runner's
@@ -105,6 +106,51 @@ case $cmd in
     do_login
     ;;
   login) do_login ;;
+  xcode)
+    app=${XCODE_APP:-/Applications/Xcode.app}
+    want=$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$app/Contents/version.plist" 2>/dev/null) ||
+      fail "no Xcode at $app on this Mac. Install it, or set XCODE_APP"
+    free=$(vmpal info "$vm" --json 2>/dev/null | /usr/bin/python3 -c \
+      'import json,sys; d=json.load(sys.stdin); print(int(d["diskLimitGB"]-d["diskUsedGB"]))') ||
+      fail "there's no VM named $vm"
+    [ "$free" -ge 30 ] ||
+      fail "$vm has ${free} GB left under VMPal's disk limit; Xcode and an iOS runtime need 30. Raise it: vmpal set $vm --disk 128"
+    start_vm
+    have=$(guest -- /usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' /Applications/Xcode.app/Contents/version.plist 2>/dev/null || true)
+    guest -- mkdir -p /tmp/mac-runner
+    vmpal cp "$HERE/guest/install-xcode.sh" "$vm:/tmp/mac-runner/" >/dev/null
+    archive=- runtime=-
+    if [ "$have" != "$want" ]; then
+      tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+      log "packing $app (build $want)"
+      ditto -c --keepParent "$app" "$tmp/Xcode.cpio"
+      log "copying it into the VM"
+      vmpal cp "$tmp/Xcode.cpio" "$vm:/tmp/mac-runner/" >/dev/null
+      rm -rf "$tmp"
+      archive=/tmp/mac-runner/Xcode.cpio
+    fi
+    # The iOS runtime comes from this Mac too: the macOS golden has no network of its own.
+    if ! guest -- /bin/sh -c 'xcrun simctl list runtimes 2>/dev/null' | grep -q '^iOS '; then
+      cache=${XCODE_CACHE:-$HOME/Library/Caches/vmpal-orbs/xcode}/$want
+      bundle=$(ls -d "$cache"/*.exportedBundle 2>/dev/null | head -1 || true)
+      if [ -z "$bundle" ]; then
+        log "downloading the iOS Simulator runtime for Xcode $want into $cache (about 8 GB; this Mac gets it too)"
+        mkdir -p "$cache"
+        out=$(cd "$cache" && DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -downloadPlatform iOS -exportPath . 2>&1) ||
+          fail "the iOS runtime didn't download: $(printf '%s' "$out" | tail -3)"
+        # Xcode can fetch runtimes for single iPhone models as well; keep the general one.
+        bundle=$(printf '%s\n' "$out" | sed -n "s/^Exported 'com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]*' to //p" | head -1)
+        [ -d "$bundle" ] || fail "xcodebuild didn't export the iOS runtime into $cache"
+        find "$cache" -maxdepth 1 -name '*.exportedBundle' ! -path "$bundle" -exec rm -rf {} +
+      fi
+      log "copying $(basename "$bundle") into the VM"
+      vmpal cp "$bundle" "$vm:/tmp/mac-runner/" >/dev/null
+      runtime=/tmp/mac-runner/$(basename "$bundle")
+    fi
+    guest --timeout 2h -- /bin/sh /tmp/mac-runner/install-xcode.sh "$archive" "$runtime"
+    guest -- rm -rf /tmp/mac-runner
+    log "Xcode $want and an iOS Simulator runtime are installed"
+    ;;
   start)
     start_vm
     runner_up || fail "the VM runs but the runner isn't up. Signed in? $0 login $vm"
@@ -126,5 +172,5 @@ case $cmd in
     vmpal delete "$vm" --force --permanently >/dev/null
     log "deleted, with its Amp sign-in"
     ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
