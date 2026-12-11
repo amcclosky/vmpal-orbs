@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Amp runner in the macOS runner VM, a LaunchAgent of its account, which signs in at boot.
+     setup-runner.sh fills in @HOME@ and @RUNNER_ID@. launchd, not vmpal exec, keeps it running:
+     vmpal exec ends the processes it starts. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.vmpal-orbs.amp-runner</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@HOME@/.local/bin/amp</string>
+		<string>--no-tui</string>
+		<string>--runner-id</string>
+		<string>@RUNNER_ID@</string>
+		<string>--discover-dirs</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@HOME@/code</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>@HOME@/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>LANG</key>
+		<string>en_US.UTF-8</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>@HOME@/Library/Logs/amp-runner.log</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/amp-runner.log</string>
+</dict>
+</plist>

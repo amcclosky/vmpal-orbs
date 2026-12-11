@@ -1,0 +1,130 @@
+#!/bin/bash
+# A macOS VM in VMPal that runs an Amp runner (amp --no-tui), so threads can run on macOS
+# (docs/mac-runner.md). Not part of the orb provider: Amp doesn't start, pause or delete it.
+#
+#   runner/mac-runner.sh create [<name>]   clone the macOS golden, start it, set it up, sign in
+#   runner/mac-runner.sh login  [<name>]   sign the runner in to Amp (a link to open), start it
+#   runner/mac-runner.sh start  [<name>]   start the VM; the runner starts with it
+#   runner/mac-runner.sh stop   [<name>]   shut the VM down; the runner goes offline
+#   runner/mac-runner.sh status [<name>]   the VM's state and the runner's
+#   runner/mac-runner.sh delete [<name>]   delete the VM and its sign-in for good
+#
+# <name> is the VM's name and the runner's ID (default vmpal-mac-runner). The VM is on VMPal's
+# shared network: its threads reach the internet, and also this Mac and its LAN.
+set -euo pipefail
+
+VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"}
+HERE=$(cd "$(dirname "$0")" && pwd)
+GOLDEN=${MAC_RUNNER_GOLDEN:-macos-orb-research-golden}
+CPUS=${MAC_RUNNER_CPUS:-4}
+MEMORY_GB=${MAC_RUNNER_MEMORY_GB:-8}
+# The same limits as provider/dispatch.sh: what every running VM on this Mac together may use.
+MAX_ORB_CPUS=${MAX_ORB_CPUS:-12}
+MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
+LABEL=com.vmpal-orbs.amp-runner
+
+cmd=${1:-}
+vm=${2:-vmpal-mac-runner}
+
+log() { printf '[mac-runner %s] %s\n' "$vm" "$*" >&2; }
+fail() { log "error: $*"; exit 1; }
+vmpal() { "$VMPAL" --cli "$@"; }
+vm_state() {
+  vmpal info "$1" --json 2>/dev/null | /usr/bin/python3 -c \
+    'import json,sys; print(json.load(sys.stdin).get("state","unknown"))' 2>/dev/null || echo absent
+}
+# A command in the VM, as its account, in a login shell.
+guest() { vmpal exec "$vm" "$@"; }
+
+# Start the VM if this Mac has room, counting every running VM as dispatch.sh does.
+start_vm() {
+  case $(vm_state "$vm") in
+    running) return 0 ;;
+    absent) fail "there's no VM named $vm. Make it: $0 create $vm" ;;
+  esac
+  local used; used=$(vmpal list --json | /usr/bin/python3 -c '
+import json, math, sys
+c = m = 0
+for v in json.load(sys.stdin)["vms"]:
+    if "cpuCount" not in v: continue  # a computer in the Remote section of VMPal, not a VM
+    if v["name"] != sys.argv[1] and v["state"] not in ("stopped", "suspended"):
+        c += v["cpuCount"]; m += v["memoryGB"]
+print(c, math.ceil(m))' "$vm")
+  set -- $used
+  if [ $(( $1 + CPUS )) -gt "$MAX_ORB_CPUS" ] || [ $(( $2 + MEMORY_GB )) -gt "$MAX_ORB_MEMORY_GB" ]; then
+    fail "no room on this Mac: running VMs use $1 CPUs and $2 GB, and $vm needs $CPUS and $MEMORY_GB more, past $MAX_ORB_CPUS CPUs and $MAX_ORB_MEMORY_GB GB. Pause an orb, or set MAC_RUNNER_CPUS and MAC_RUNNER_MEMORY_GB lower."
+  fi
+  log "starting the VM ($CPUS CPUs, $MEMORY_GB GB)"
+  vmpal start "$vm" --background --wait --timeout 3m >/dev/null ||
+    fail "$vm didn't start. macOS allows two macOS VMs running at once; vmpal list shows which run."
+}
+
+# Wait until the runner is up in the VM: amp runner list shows it.
+runner_up() {
+  local i
+  for i in $(seq 30); do
+    guest --timeout 30s -- "$HOME_IN_VM/.local/bin/amp" runner list 2>/dev/null | grep -qi "$vm" && return 0
+    sleep 2
+  done
+  return 1
+}
+
+signed_in() { ! guest --timeout 30s -- "$HOME_IN_VM/.local/bin/amp" account list 2>&1 | grep -q 'No saved accounts'; }
+
+do_login() {
+  start_vm
+  if signed_in; then
+    log "already signed in to Amp"
+  else
+    log "signing in: open the link below in a browser signed in to Amp, check the code, and confirm (15 minutes)"
+    guest --timeout 15m -- "$HOME_IN_VM/.local/bin/amp" login </dev/null ||
+      fail "the sign-in didn't finish. Run $0 login $vm again."
+  fi
+  guest --timeout 1m -- /bin/sh -c "launchctl bootout gui/\$(id -u)/$LABEL 2>/dev/null; launchctl bootstrap gui/\$(id -u) \"\$HOME/Library/LaunchAgents/$LABEL.plist\""
+  runner_up || fail "the runner didn't start. Its log in the VM: ~/Library/Logs/amp-runner.log ($0 status $vm shows its end)."
+  log "runner $vm is up: pick it in a new thread's location picker on ampcode.com"
+}
+
+[ "$vm" = "$(printf '%s' "$vm" | tr -cd 'A-Za-z0-9-')" ] && [ ${#vm} -le 63 ] ||
+  fail "the name is the runner's ID, which has to be a hostname: letters, digits and hyphens"
+HOME_IN_VM=/Users/$(vmpal info "$GOLDEN" --json 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["account"]["userName"])' 2>/dev/null || echo amcclosky)
+
+case $cmd in
+  create)
+    [ "$(vm_state "$vm")" = absent ] || fail "$vm is there already. Sign it in with: $0 login $vm"
+    [ "$(vm_state "$GOLDEN")" = stopped ] || fail "the golden $GOLDEN has to be there and shut down (vmpal list)"
+    log "cloning $GOLDEN"
+    vmpal clone "$GOLDEN" --name "$vm" >/dev/null
+    vmpal set "$vm" --cpus "$CPUS" --memory "$MEMORY_GB" --network on --network-mode shared \
+      --local-network off --vsock-unforward 1024 --clipboard off --drag-and-drop off >/dev/null
+    start_vm
+    guest -- mkdir -p /tmp/mac-runner
+    for f in setup-runner.sh "$LABEL.plist"; do vmpal cp "$HERE/guest/$f" "$vm:/tmp/mac-runner/" >/dev/null; done
+    guest --timeout 2m -- /bin/sh /tmp/mac-runner/setup-runner.sh "$vm"
+    guest -- rm -rf /tmp/mac-runner
+    do_login
+    ;;
+  login) do_login ;;
+  start)
+    start_vm
+    runner_up || fail "the VM runs but the runner isn't up. Signed in? $0 login $vm"
+    log "runner $vm is up"
+    ;;
+  stop)
+    [ "$(vm_state "$vm")" = stopped ] || vmpal stop "$vm" --timeout 2m >/dev/null || vmpal stop "$vm" --force >/dev/null
+    log "shut down; the runner is offline until $0 start $vm"
+    ;;
+  status)
+    s=$(vm_state "$vm"); echo "VM: $s"
+    if [ "$s" = running ]; then
+      guest --timeout 30s -- "$HOME_IN_VM/.local/bin/amp" runner list 2>&1 | sed 's/^/runner: /'
+      guest --timeout 30s -- /usr/bin/tail -5 "$HOME_IN_VM/Library/Logs/amp-runner.log" 2>&1 | sed 's/^/log: /'
+    fi
+    ;;
+  delete)
+    [ "$(vm_state "$vm")" = absent ] && { log "no VM named $vm"; exit 0; }
+    vmpal delete "$vm" --force --permanently >/dev/null
+    log "deleted, with its Amp sign-in"
+    ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
