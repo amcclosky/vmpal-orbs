@@ -74,8 +74,9 @@ Needs Modal credentials on the deploying machine (`modal token new`) and Python 
    **Secrets** panel (environment `<env>`, name `amp-orbs-<name>-token`, key `AMP_ORB_PROVIDER_TOKEN`),
    or with `modal secret create -e <env> amp-orbs-<name>-token AMP_ORB_PROVIDER_TOKEN=...`.
 3. In the provider's **Edit** dialog they add the orb types `small`, `medium`, `large`, `xxlarge` and
-   `3xlarge`, with `medium` as the default, and turn on **Idle Orb Cleanup** (14 days). Public Portals
-   stay off.
+   `3xlarge`, with `medium` as the default, and turn on **Idle Orb Cleanup** (7 days, as long as a
+   memory snapshot lasts) and **Public Portals** (orbs reach only the public internet, so a public
+   portal exposes only what runs in the orb).
 4. Deploy: `ORBS_PROVIDER=<name> modal deploy -e <env> modal/app.py`. `keepalive` starts the provider
    within 5 minutes.
 
