@@ -7,6 +7,10 @@ reaches the internet only through vmpal-netproxy, which refuses this Mac, the LA
 What a VM gives an orb that a container can't: a real kernel, systemd as PID 1, a Docker daemon, and
 memory kept across pause and resume.
 
+`modal/` is a second, separate backend: the same kind of provider running on Modal, with orbs as
+VM-runtime Modal Sandboxes that keep memory and disk across a pause. It shares nothing with the Mac's
+providers; see [docs/modal.md](docs/modal.md). The rest of this README is about the Mac.
+
 ## How it fits together
 
 | Piece | Runs on | What it does |

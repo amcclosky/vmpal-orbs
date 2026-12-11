@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Verifies modal/dispatch.py's orb lifecycle and failure handling on Modal, in an app of its own.
+
+  MODAL_ENVIRONMENT=dev-sandbox python modal/verify.py [case...]    cases: see CASES; none runs them all
+
+Runs dispatch.py as amp orb provider would, as provider "verify" (app amp-orbs-verify, Volume
+amp-orbs-verify-state), with a fake token and `sleep infinity` as the bootstrap, since a fake token
+can't connect to Amp. Checks each job's exit status, its log, the record, and the orb itself: a marker
+process for memory, a marker file for disk. Cases run in order and build on each other. At the end it
+terminates every sandbox in the app, deletes every image the records name, and deletes the Volume.
+Small sandboxes for a few minutes: a few cents of Modal credit.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+os.environ.setdefault("MODAL_IMAGE_BUILDER_VERSION", "2025.06")
+os.environ["ORBS_PROVIDER"] = "verify"
+import modal  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dispatch  # noqa: E402
+
+DISPATCH = Path(__file__).resolve().parent / "dispatch.py"
+ORB, ORB2 = "amp-verify-orb", "amp-verify-orb2"
+SNAP, SNAP2 = "verify-snap", "verify-snap2"
+LOCKS = tempfile.mkdtemp(prefix="amp-orbs-verify-")
+out, rc = "", 0
+failed = []
+
+
+def run(op, orb=ORB, **env):
+    """Runs one job; sets out (its log) and rc."""
+    global out, rc
+    e = dict(os.environ, ORB_OPERATION=op, ORB_ID=orb, ORB_TOKEN="verify-fake-token", ORB_TYPE="small",
+             ORBS_BOOTSTRAP="sleep infinity", ORBS_LOCKS=LOCKS)
+    e.update({k: str(v) for k, v in env.items()})
+    e = {k: v for k, v in e.items() if v != "UNSET"}
+    p = subprocess.run([sys.executable, "-I", str(DISPATCH)], env=e, capture_output=True, text=True, timeout=600)
+    out, rc = p.stdout + p.stderr, p.returncode
+    print("      " + out.strip().replace("\n", "\n      "))
+
+
+def check(what, ok):
+    print(f"    {'ok' if ok else 'FAILED'}: {what}")
+    if not ok:
+        failed.append(f"{case_name}: {what}")
+
+
+def logs(text):
+    return text in out
+
+
+def record(orb=ORB):
+    return dispatch.read(dispatch.orb_path(orb)) or {}
+
+
+def put_record(rec, orb=ORB):
+    dispatch.write(dispatch.orb_path(orb), rec)
+
+
+def sb(orb=ORB):
+    return dispatch.running(orb)
+
+
+def in_orb(cmd, orb=ORB):
+    s = sb(orb)
+    if not s:
+        return 1, "(not running)"
+    return dispatch.sh(s, cmd, timeout=120)
+
+
+MARKERS = "setsid sleep 4242 </dev/null >/dev/null 2>&1 & echo kept > /home/user/marker"
+has_process = "pgrep -f '[s]leep 4242' >/dev/null"  # [s]: not this shell's own command line
+has_file = "test \"$(cat /home/user/marker)\" = kept"
+
+
+def case_fresh_spawn():
+    run("spawn")
+    check("exit 0", rc == 0)
+    check("created from the base image", logs("created from"))
+    check("bootstrap runs as user", in_orb("pgrep -u user -fx 'sleep infinity' >/dev/null")[0] == 0)
+    check("hostname is the orb's", in_orb("hostname")[1] == ORB)
+    check("record says running", record().get("state") == "running")
+    code, text = in_orb("for i in $(seq 30); do [ -w /var/run/docker.sock ] && break; sleep 1; done; "
+                        "setpriv --reuid=user --regid=user --init-groups -- docker run --rm hello-world 2>&1 | grep -m1 Hello")
+    check(f"user runs Docker containers ({text[-120:]})", code == 0)
+    in_orb(MARKERS)
+
+
+def case_idempotent():
+    before = sb().object_id
+    run("spawn")
+    check("exit 0 and already running", rc == 0 and logs("already running"))
+    check("same sandbox", sb().object_id == before)
+
+
+def case_pause():
+    run("pause")
+    check("exit 0, memory and disk saved", rc == 0 and logs("saved its memory and disk"))
+    rec = record()
+    check("no sandbox runs", sb() is None)
+    check("record has state paused, a disk and a memory snapshot",
+          rec.get("state") == "paused" and rec.get("disk") and rec.get("memory") and rec.get("chain_start"))
+    run("pause")
+    check("a second pause is a no-op", rc == 0 and logs("already paused"))
+
+
+def case_resume_memory():
+    run("spawn")
+    check("exit 0, resumed from memory", rc == 0 and logs("resumed from saved memory"))
+    check("the marker process survived", in_orb(has_process)[0] == 0)
+    check("the marker file survived", in_orb(has_file)[0] == 0)
+    check("the bootstrap restarted", in_orb("[ $(pgrep -u user -fxc 'sleep infinity') -ge 1 ]")[0] == 0)
+    check("the memory snapshot is used up", record().get("memory") is None and record().get("chain_start"))
+
+
+def case_unknown_type():
+    run("spawn", orb=ORB2, ORB_TYPE="huge")
+    check("exit 3, naming the types", rc == 3 and logs("medium"))
+
+
+def case_capacity():
+    run("spawn", orb=ORB2, MAX_RUNNING_ORBS=1)
+    check("exit 3 at the cost cap", rc == 3 and logs("MAX_RUNNING_ORBS=1"))
+    check("no sandbox was made", sb(ORB2) is None)
+
+
+def case_maintain():
+    disk = record().get("disk")
+    run("maintain", orb="maintain")
+    check("exit 0", rc == 0)
+    rec = record()
+    check("a new disk image was saved", rec.get("disk") and rec.get("disk") != disk)
+    check("the orb kept running", sb() is not None and in_orb(has_process)[0] == 0)
+
+
+def case_crash():
+    in_orb("echo after-checkpoint > /home/user/late; sync")
+    run("maintain", orb="maintain")
+    sb().terminate(wait=True)
+    run("spawn")
+    check("exit 0, booted from its newest disk", rc == 0 and logs("booted from its saved disk"))
+    check("the newest file is there", in_orb("cat /home/user/late")[1] == "after-checkpoint")
+    check("processes are gone (no memory after a crash)", in_orb(has_process)[0] != 0)
+    in_orb(MARKERS)
+
+
+SECRET = "verify-credential-never-in-a-snapshot"
+
+
+def case_resume_after_disk_boot():
+    run("pause")
+    run("spawn")
+    check("exit 0, resumed from memory", rc == 0 and logs("resumed from saved memory"))
+    check("the marker process survived", in_orb(has_process)[0] == 0)
+
+
+def case_snapshot_pause():
+    in_orb(f"install -d -o user -g user /home/user/.config/amp; echo {SECRET} > /home/user/.config/amp/headless.env; "
+           f"echo {SECRET} >> /home/user/.amp-bootstrap.log")
+    run("pause", ORB_SNAPSHOT_ID=SNAP)
+    check("exit 0, project snapshot saved", rc == 0 and logs(f"saved project snapshot {SNAP}"))
+    check("the pool has it", dispatch.read(dispatch.pool_path(SNAP)) is not None)
+    run("pause", ORB_SNAPSHOT_ID=SNAP)
+    check("again: already saved", rc == 0 and logs("already saved"))
+
+
+def case_snapshot_spawn():
+    run("spawn", orb=ORB2, ORB_SNAPSHOT_ID=SNAP)
+    check("exit 0, created from the project snapshot", rc == 0 and logs(f"created from project snapshot {SNAP}"))
+    check("the project's file is there", in_orb(has_file, ORB2)[0] == 0)
+    check("the source thread's credentials were scrubbed",
+          in_orb(f"! grep -qr {SECRET} /home/user/.config/amp /home/user/.amp-bootstrap.log", ORB2)[0] == 0)
+    check("SSH host keys were made afresh", in_orb("test -f /etc/ssh/ssh_host_ed25519_key", ORB2)[0] == 0)
+
+
+def case_missing_snapshot():
+    run("delete", orb=ORB2)
+    run("spawn", orb=ORB2, ORB_SNAPSHOT_ID="verify-nope")
+    check("exit 0, from the base image, saying so", rc == 0 and logs("isn't in this provider's pool"))
+    run("delete", orb=ORB2)
+
+
+def case_memory_expired():
+    rec = record()  # paused, with memory, since snapshot_pause
+    put_record(dict(rec, chain_start=time.time() - 7 * 24 * 3600 + 600))
+    run("spawn")
+    check("exit 0, boots from disk, saying the memory expires", rc == 0 and logs("expires in") and logs("booted from its saved disk"))
+    check("the file survived", in_orb(has_file)[0] == 0)
+    check("a new memory chain starts", record().get("chain_start") is None)
+    in_orb(MARKERS)
+
+
+def case_disk_gone():
+    run("pause")
+    rec = record()
+    dispatch.delete_image(rec["disk"])
+    put_record(dict(rec, memory=None, chain_start=None))
+    run("spawn")
+    check("exit 0, starts afresh, saying so", rc == 0 and logs("is gone, so it starts afresh"))
+    check("the file is gone with the disk", in_orb(has_file)[0] != 0)
+    in_orb(MARKERS)
+
+
+def case_orphan():
+    put_record(dict(record(), state="paused"))
+    run("maintain", orb="maintain")
+    check("maintain stops a sandbox its record calls paused", sb() is None)
+    check("its disk was kept", record().get("disk") and record().get("state") == "paused")
+    run("spawn")
+    check("it spawns again from that disk", rc == 0 and in_orb(has_file)[0] == 0)
+    in_orb(MARKERS)
+
+
+def case_rotate():
+    before = sb().object_id
+    run("maintain", orb="maintain", ORBS_ROTATE_AFTER=0)
+    after = sb()
+    check("a new sandbox", after is not None and after.object_id != before)
+    check("its processes moved with it", in_orb(has_process)[0] == 0)
+    check("the record follows it", record().get("sandbox") == after.object_id and record().get("state") == "running")
+
+
+def case_prune():
+    run("spawn", orb=ORB2)
+    run("pause", orb=ORB2, ORB_SNAPSHOT_ID=SNAP2, KEEP_SNAPSHOTS=1)
+    check("exit 0, the older snapshot pruned", rc == 0 and logs(f"pruning least recently used project snapshot {SNAP}"))
+    check("the pool holds only the new one",
+          dispatch.read(dispatch.pool_path(SNAP)) is None and dispatch.read(dispatch.pool_path(SNAP2)) is not None)
+    run("delete", orb=ORB2)
+
+
+def case_delete():
+    run("delete")
+    check("exit 0, deleted", rc == 0 and logs("deleted"))
+    check("no sandbox, no record", sb() is None and dispatch.read(dispatch.orb_path(ORB)) is None)
+    run("delete")
+    check("again: already gone", rc == 0 and logs("already gone"))
+
+
+CASES = ["fresh_spawn", "idempotent", "pause", "resume_memory", "unknown_type", "capacity", "maintain", "crash",
+         "resume_after_disk_boot",
+         "snapshot_pause", "snapshot_spawn", "missing_snapshot", "memory_expired", "disk_gone", "orphan", "rotate",
+         "prune", "delete"]
+
+
+def cleanup():
+    app = dispatch.app()
+    for s in modal.Sandbox.list(app_id=app.app_id):
+        s.terminate()
+    images = []
+    for folder in ("orbs", "snapshots"):
+        try:
+            for e in dispatch.volume().listdir(folder):
+                rec = dispatch.read(e.path) or {}
+                images += [rec.get("disk"), rec.get("image")] + rec.get("trash", [])
+        except Exception:
+            pass
+    for i in filter(None, images):
+        dispatch.delete_image(i)
+    modal.Volume.objects.delete("amp-orbs-verify-state", allow_missing=True)
+
+
+if __name__ == "__main__":
+    cases = sys.argv[1:] or CASES
+    started = time.time()
+    try:
+        for case_name in cases:
+            print(f"  {case_name}")
+            globals()[f"case_{case_name}"]()
+    finally:
+        cleanup()
+    print(json.dumps({"cases": len(cases), "failed": failed, "seconds": round(time.time() - started)}, indent=1))
+    sys.exit(1 if failed else 0)
