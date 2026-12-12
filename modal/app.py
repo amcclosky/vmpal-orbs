@@ -7,6 +7,8 @@ The app amp-orbs-<name> holds:
   provider   runs `amp orb provider modal/dispatch.py` with the token from Secret amp-orbs-<name>-token
              (key AMP_ORB_PROVIDER_TOKEN), one container at most, for up to 24 hours, Modal's limit.
              Every 15 minutes it runs dispatch.py's maintain pass, under the same per-orb locks as its jobs.
+             It is preemptible, at a third of the non-preemptible price: Modal restarts a preempted call,
+             and every job is safe to retry.
   keepalive  a cron every 5 minutes that starts provider when no call of it is running or queued:
              after the 24 hours, a crash, or `restart`.
 Orbs are sandboxes in the same app (dispatch.py). A redeploy doesn't restart a running provider; `restart`
@@ -46,7 +48,7 @@ state = modal.Dict.from_name(f"amp-orbs-{NAME}-provider", create_if_missing=True
 
 
 @app.function(image=image, env={"ORBS_PROVIDER": NAME}, secrets=[modal.Secret.from_name(f"amp-orbs-{NAME}-token")],
-              max_containers=1, timeout=24 * 3600, nonpreemptible=True, cpu=0.125, memory=512)
+              max_containers=1, timeout=24 * 3600, cpu=0.125, memory=512)
 def provider():
     proc = subprocess.Popen(["amp", "orb", "provider", DISPATCH])
     end, next_maintain = time.time() + RUN_FOR, time.time() + MAINTAIN_EVERY

@@ -94,7 +94,8 @@ Needs Modal credentials on the deploying machine (`modal token new`) and Python 
 
 Modal bills sandboxes at $0.1419 per core-hour and $0.0240 per GiB-hour, by the second, on the larger
 of request and use. A medium orb costs $0.24 an hour at its request and up to $0.48 at its limit. The
-provider container (0.125 cores, 0.5 GiB, not preemptible) costs about $21 a month. Paused orbs cost
+provider container (0.125 cores, 0.5 GiB) is preemptible and costs about $7 a month; a preemption
+stops it for a moment, Modal or `keepalive` starts it again, and Amp retries any job it held. Paused orbs cost
 only their snapshots' storage, which Modal doesn't price publicly. Amp charges nothing for self-hosted
 orbs on Hobby, Individual and Teams plans.
 
