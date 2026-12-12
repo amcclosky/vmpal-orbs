@@ -1,0 +1,74 @@
+# The macOS runner VMs' setup, applied with `mise bootstrap` as the VM's account
+# (runner/build-golden.sh and `runner/mac-runner.sh tools` install it as ~/.config/mise/config.toml).
+# Running it again changes only what differs. https://mise.jdx.dev/bootstrap.html
+
+[bootstrap.macos]
+# Command Line Tools (git, clang, make), which source builds need; Xcode comes from
+# `runner/mac-runner.sh xcode`.
+command_line_tools = true
+
+# Login shells (Terminal, `zsh -l`) get the tools below through mise's shims.
+[bootstrap.mise_shell_activate]
+zprofile = "shims"
+
+[tools]
+node = "lts"
+tmux = "latest"        # prebuilt (aqua:tmux/tmux-builds); the runner's Terminal tab needs it
+ripgrep = "latest"
+gh = "latest"
+jq = "latest"
+uv = "latest"
+
+# macOS doesn't download or install updates by itself: an update to macOS or Xcode would change
+# the tools under running threads, or restart the VM. It still checks (softwareupdate on macOS 27
+# ignores AutomaticCheckEnabled). Update the golden on purpose instead (docs/mac-runner.md).
+[[bootstrap.settings.macos.defaults_entries]]
+domain = "com.apple.SoftwareUpdate"
+key = "AutomaticDownload"
+scope = "system"
+value = false
+
+[[bootstrap.settings.macos.defaults_entries]]
+domain = "com.apple.SoftwareUpdate"
+key = "AutomaticallyInstallMacOSUpdates"
+scope = "system"
+value = false
+
+[[bootstrap.settings.macos.defaults_entries]]
+domain = "com.apple.SoftwareUpdate"
+key = "CriticalUpdateInstall"
+scope = "system"
+value = false
+
+[[bootstrap.settings.macos.defaults_entries]]
+domain = "com.apple.SoftwareUpdate"
+key = "ConfigDataInstall"
+scope = "system"
+value = false
+
+[[bootstrap.settings.macos.defaults_entries]]
+domain = "com.apple.commerce"
+key = "AutoUpdate"
+scope = "system"
+value = false
+
+# A runner never sleeps.
+[bootstrap.settings.macos.power]
+sleep = 0
+disksleep = 0
+displaysleep = 0
+
+# The runner is a LaunchAgent of this account, so the account has to sign in at boot by itself.
+[bootstrap.settings.macos.expect]
+filevault = false
+auto_login = true
+
+# Homebrew itself, for threads that run `brew install`. mise installs formulae without it, but
+# agents reach for brew. NONINTERACTIVE uses the account's passwordless sudo.
+[tasks.bootstrap]
+run = """
+if [ ! -x /opt/homebrew/bin/brew ]; then
+  NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+fi
+/opt/homebrew/bin/brew --version | head -1
+"""

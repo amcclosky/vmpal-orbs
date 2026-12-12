@@ -4,6 +4,7 @@
 #
 #   runner/mac-runner.sh create [<name>]   clone the macOS golden, start it, set it up, sign in
 #   runner/mac-runner.sh login  [<name>]   sign the runner in to Amp (a link to open), start it
+#   runner/mac-runner.sh tools  [<name>]   apply runner/guest/mise.toml (tools, Homebrew, settings)
 #   runner/mac-runner.sh xcode  [<name>]   install this Mac's Xcode and an iOS Simulator runtime
 #   runner/mac-runner.sh start  [<name>]   start the VM; the runner starts with it
 #   runner/mac-runner.sh stop   [<name>]   shut the VM down; the runner goes offline
@@ -16,7 +17,7 @@ set -euo pipefail
 
 VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"}
 HERE=$(cd "$(dirname "$0")" && pwd)
-GOLDEN=${MAC_RUNNER_GOLDEN:-macos-orb-research-golden}
+GOLDEN=${MAC_RUNNER_GOLDEN:-mac-runner-golden-20261212}  # runner/build-golden.sh builds it
 CPUS=${MAC_RUNNER_CPUS:-4}
 MEMORY_GB=${MAC_RUNNER_MEMORY_GB:-8}
 # The same limits as provider/dispatch.sh: what every running VM on this Mac together may use.
@@ -81,14 +82,19 @@ do_login() {
     guest --timeout 15m -- "$HOME_IN_VM/.local/bin/amp" login </dev/null ||
       fail "the sign-in didn't finish. Run $0 login $vm again."
   fi
-  guest --timeout 1m -- /bin/sh -c "launchctl bootout gui/\$(id -u)/$LABEL 2>/dev/null; launchctl bootstrap gui/\$(id -u) \"\$HOME/Library/LaunchAgents/$LABEL.plist\""
+  # launchd refuses a bootstrap right after a bootout (error 5) until the old job is gone: retry.
+  guest --timeout 1m -- /bin/sh -c "launchctl bootout gui/\$(id -u)/$LABEL 2>/dev/null
+    for i in 1 2 3 4 5 6; do launchctl bootstrap gui/\$(id -u) \"\$HOME/Library/LaunchAgents/$LABEL.plist\" 2>/dev/null && exit 0; sleep 2; done; exit 1" ||
+    fail "launchd didn't load the runner's LaunchAgent in the VM"
   runner_up || fail "the runner didn't start. Its log in the VM: ~/Library/Logs/amp-runner.log ($0 status $vm shows its end)."
   log "runner $vm is up: pick it in a new thread's location picker on ampcode.com"
 }
 
 [ "$vm" = "$(printf '%s' "$vm" | tr -cd 'A-Za-z0-9-')" ] && [ ${#vm} -le 63 ] ||
   fail "the name is the runner's ID, which has to be a hostname: letters, digits and hyphens"
-HOME_IN_VM=/Users/$(vmpal info "$GOLDEN" --json 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["account"]["userName"])' 2>/dev/null || echo amcclosky)
+account_of() { vmpal info "$1" --json 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["account"]["userName"] or "")' 2>/dev/null || true; }
+acct=$(account_of "$vm"); [ -n "$acct" ] || acct=$(account_of "$GOLDEN")
+HOME_IN_VM=/Users/${acct:-amcclosky}
 
 case $cmd in
   create)
@@ -97,7 +103,7 @@ case $cmd in
     log "cloning $GOLDEN"
     vmpal clone "$GOLDEN" --name "$vm" >/dev/null
     vmpal set "$vm" --cpus "$CPUS" --memory "$MEMORY_GB" --network on --network-mode shared \
-      --local-network off --vsock-unforward 1024 --clipboard off --drag-and-drop off >/dev/null
+      --local-network off --clipboard off --drag-and-drop off >/dev/null
     start_vm
     guest -- mkdir -p /tmp/mac-runner
     for f in setup-runner.sh "$LABEL.plist"; do vmpal cp "$HERE/guest/$f" "$vm:/tmp/mac-runner/" >/dev/null; done
@@ -106,6 +112,18 @@ case $cmd in
     do_login
     ;;
   login) do_login ;;
+  tools)
+    # mise and runner/guest/mise.toml: command-line tools, Homebrew, no automatic updates, no sleep.
+    start_vm
+    guest --timeout 3m -- /bin/sh -c 'test -x ~/.local/bin/mise || curl -fsSL https://mise.run | sh' >/dev/null ||
+      fail "mise didn't install: the VM needs the internet (VMPal's shared network)"
+    guest -- mkdir -p .config/mise
+    vmpal cp "$HERE/guest/mise.toml" "$vm:.config/mise/config.toml" >/dev/null
+    log "running mise bootstrap (Command Line Tools take about 8 minutes the first time)"
+    guest --timeout 1h -- /bin/zsh -lc '~/.local/bin/mise bootstrap --yes' >&2 ||
+      fail "mise bootstrap failed (above). Run $0 tools $vm again once it's fixed"
+    log "on PATH: $(guest -- /bin/zsh -lc 'for t in tmux node rg gh jq uv brew; do command -v $t >/dev/null && printf "%s " $t; done')"
+    ;;
   xcode)
     app=${XCODE_APP:-/Applications/Xcode.app}
     want=$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$app/Contents/version.plist" 2>/dev/null) ||
@@ -129,7 +147,7 @@ case $cmd in
       rm -rf "$tmp"
       archive=/tmp/mac-runner/Xcode.cpio
     fi
-    # The iOS runtime comes from this Mac too: the macOS golden has no network of its own.
+    # The iOS runtime comes from this Mac too, as Xcode does: no Apple ID in the VM.
     if ! guest -- /bin/sh -c 'xcrun simctl list runtimes 2>/dev/null' | grep -q '^iOS '; then
       cache=${XCODE_CACHE:-$HOME/Library/Caches/vmpal-orbs/xcode}/$want
       bundle=$(ls -d "$cache"/*.exportedBundle 2>/dev/null | head -1 || true)
@@ -169,8 +187,13 @@ case $cmd in
     ;;
   delete)
     [ "$(vm_state "$vm")" = absent ] && { log "no VM named $vm"; exit 0; }
-    vmpal delete "$vm" --force --permanently >/dev/null
-    log "deleted, with its Amp sign-in"
+    # Once, just after a command in it was stopped, VMPal said deleted and the VM stayed: check.
+    for i in 1 2; do
+      vmpal delete "$vm" --force --permanently >/dev/null 2>&1 || true
+      sleep 2
+      [ "$(vm_state "$vm")" = absent ] && { log "deleted, with its Amp sign-in"; exit 0; }
+    done
+    fail "$vm is still there after vmpal delete. Look in VMPal (vmpal info $vm)"
     ;;
-  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

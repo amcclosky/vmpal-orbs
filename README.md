@@ -17,7 +17,7 @@ memory kept across pause and resume.
 | `netproxy/` | Mac, launchd agent `com.amcclosky.vmpal-orbs.netproxy` | The orbs' only network: a gVisor stack per orb that forwards only to public internet addresses ([docs/network.md](docs/network.md)) |
 | `golden/` | Mac, builds a VM | Builds the golden VM from Debian 13 and Amp's image, guest network included ([docs/golden.md](docs/golden.md)) |
 | `launchd/` | Mac | The agents' plists and `install.sh` |
-| `runner/mac-runner.sh` | Mac, makes a VM | A macOS VM that runs an Amp runner for macOS work, outside the provider ([docs/mac-runner.md](docs/mac-runner.md)) |
+| `runner/` | Mac, makes VMs | A macOS VM that runs an Amp runner for macOS and iOS work, outside the provider; `build-golden.sh` builds its golden ([docs/mac-runner.md](docs/mac-runner.md)) |
 | `tools/orb-inventory.sh` | in an orb | Prints a comparable inventory of an orb ([docs/hosted-comparison.md](docs/hosted-comparison.md)) |
 | `orb-lifecycle-test/` | (separate repo) | A test project with `.agents/setup`, a service and a portal |
 
