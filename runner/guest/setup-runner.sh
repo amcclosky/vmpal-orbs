@@ -1,18 +1,11 @@
 #!/bin/sh
-# Run in the macOS runner VM as its account (runner/mac-runner.sh copies it in): sets up the VM for
-# VMPal's shared network and writes the runner's LaunchAgent, without loading it.
+# Run in the macOS runner VM as its account (runner/mac-runner.sh copies it in): names the VM after
+# the runner and writes the runner's LaunchAgent, without loading it.
 #
 #   setup-runner.sh <runner id>
 set -eu
 id=$1
 here=$(cd "$(dirname "$0")" && pwd)
-
-# The macOS research golden came with macfwd, the guest's end of vmpal-netproxy. The runner uses
-# VMPal's own network, so take it out: its feth pair would otherwise compete for the default route.
-sudo -n launchctl bootout system/com.vmpal-orbs.macfwd 2>/dev/null || true
-sudo -n rm -f /Library/LaunchDaemons/com.vmpal-orbs.macfwd.plist
-sudo -n ifconfig feth0 destroy 2>/dev/null || true
-sudo -n ifconfig feth1 destroy 2>/dev/null || true
 
 # A name of its own, the runner's ID (the golden's clones all say Anthonys-Virtual-Machine).
 sudo -n scutil --set ComputerName "$id"
