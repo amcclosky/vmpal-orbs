@@ -85,6 +85,8 @@ def case_fresh_spawn():
     check("created from the base image", logs("created from"))
     check("bootstrap runs as user", in_orb("pgrep -u user -fx 'sleep infinity' >/dev/null")[0] == 0)
     check("hostname is the orb's", in_orb("hostname")[1] == ORB)
+    check("/run/lock exists and sudo resolves the hostname",
+          in_orb("test -d /run/lock && setpriv --reuid=user --regid=user --init-groups -- sudo -n true 2>&1 | grep -c 'unable to resolve' | grep -qx 0")[0] == 0)
     check("record says running", record().get("state") == "running")
     code, text = in_orb("for i in $(seq 30); do [ -w /var/run/docker.sock ] && break; sleep 1; done; "
                         "setpriv --reuid=user --regid=user --init-groups -- docker run --rm hello-world 2>&1 | grep -m1 Hello")

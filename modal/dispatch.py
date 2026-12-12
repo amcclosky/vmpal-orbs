@@ -197,6 +197,10 @@ def tags(orb_id):
 # with sudo's groups, so the socket is opened to everyone, as on vmpal-mini (user has passwordless root).
 PREPARE = r"""
 hostname "$ORB_ID" 2>/dev/null || true
+# Modal's /run is a bare tmpfs: no /run/lock (Amp's Desktop setup locks there), and /etc/hosts doesn't
+# name the orb, so sudo warns on every call.
+install -d -m 1777 /run/lock
+grep -q "[[:space:]]$ORB_ID\$" /etc/hosts 2>/dev/null || echo "127.0.1.1 $ORB_ID" >>/etc/hosts
 [ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null 2>&1 || true
 if [ -f /etc/docker/daemon.json ] && grep -q systemd /etc/docker/daemon.json; then
   printf '{\n\t"exec-opts": ["native.cgroupdriver=cgroupfs"]\n}\n' >/etc/docker/daemon.json
