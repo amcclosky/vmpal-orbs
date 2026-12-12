@@ -1,21 +1,16 @@
-# The golden VM
+# The Linux golden VM
 
-`golden/` builds the VM every orb is cloned from. It follows Amp's orb image step by step with
+`golden/` builds the Linux VM that every Mac orb in morbs is cloned from ([mac-provider.md](mac-provider.md)). It follows Amp's orb image step by step with
 **Debian 13 packages and upstream releases**, and takes only Amp's own pieces from the image's
 registry, layer by layer, without Docker. The build passes Amp's own smoke test, and a second run
 changes nothing.
 
-**Current build: `orb-golden-20261210b`**, `orb-golden-20261210` with the recipe's tag `net` run again
-for `10-tap0.link`, so tap0 keeps its MAC address when gvforwarder redials. `orb-golden-20261210` was
-built from this recipe in 13 minutes with the network over vsock. Two orbs cloned from it ran at once (medium and small) and passed all 31 checks in
-`tools/orb-check.sh`, then two real threads ran a portal, an npm project, the Desktop with
-agent-browser, and Terminal's pieces. It is the provider's golden (`DEFAULT_GOLDEN` in
-`provider/run.sh`); `orb-golden-b-new` before it had no network isolation.
+**Reference build: `orb-golden-20261210b`**, built from this recipe in about 13 minutes with the network over vsock and `10-tap0.link` so `tap0` keeps its MAC address when `gvforwarder` redials. Two orbs cloned from it ran at once (`medium` and `small`) and passed all 31 checks in `tools/orb-check.sh`, then real threads ran a portal, an npm project, the Desktop with `agent-browser`, and Terminal's pieces. It is the current default (`DEFAULT_GOLDEN` in `provider/run.sh`).
 
-Tested on real vmpal-mini threads: git 2.53, Node 26.13.1, Python 3.11.6, Docker, the Desktop with
-Chromium installed at first start and driven by agent-browser, Terminal's websocat, ssh and tmux,
+Tested on real morbs threads: git 2.53, Node 26.13.1, Python 3.11.6, Docker, the Desktop with
+Chromium installed at first start and driven by `agent-browser`, Terminal's `websocat`, ssh and tmux,
 `.agents/setup` with a project snapshot, a portal, and every check in `amp-validate-workload-cgroups`
-except `envd.service` (E2B's daemon, only on Amp-hosted orbs) and MemoryHigh (below).
+except `envd.service` (E2B's daemon, only on Amp-hosted orbs) and `MemoryHigh` (below).
 
 Found while building: a fresh VM runs apt at first start (VMPal Tools), so the build waits for apt's
 lock; Ansible needs apt's index refreshed before installing from backports; and VMPal OS's installer

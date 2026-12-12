@@ -1,24 +1,24 @@
 # History
 
-Decisions that shaped vmpal-mini, newest first. Git history has the removed scripts and documents.
+Decisions that shaped morbs (originally `vmpal-mini`), newest first. Git history has the removed scripts and documents.
 
 ## 2026-12-10
 
-- **The orbs' network moved to vmpal-netproxy** ([network.md](network.md)). Before, orbs used VMPal's
-  shared NAT and could reach this Mac and the LAN. `pf` rules on the Mac were proposed and rejected in
+- **The orbs' network moved to `vmpal-netproxy`** ([network.md](network.md)). Before, orbs used VMPal's
+  shared NAT and could reach the host Mac and the LAN. `pf` rules on the Mac were proposed and rejected in
   favour of a filtering proxy over vsock. A prototype on one VM ran bootstrap, git, npm, pip, apt,
-  Docker, the Desktop with Chromium and a portal, and every private range was refused. The production
+  Docker, the Desktop with Chromium, and a portal, and every private range was refused. The production
   version gives each orb its own network stack and was hardened after an independent review.
 - **`orb-golden-20261210`** is the first golden built with the network over vsock, and the provider's
   golden from this day. Its tests found
   two older bugs, both fixed in the recipe: Docker containers on the default bridge had no network
   (VMPal Tools' networkd file ran DHCP on Docker's veths), and `python3 -m venv` found no standard
   library.
-- **`orb-golden-20261210b`** fixes the network after a resume or a netproxy restart: gvforwarder's
-  redial made a new tap0 with a random MAC address, which netproxy drops. `10-tap0.link` pins it.
-- **Orb types** follow Amp's a1 sizes, with a capacity limit for this Mac (README).
+- **`orb-golden-20261210b`** fixes the network after a resume or a netproxy restart: `gvforwarder`'s
+  redial made a new `tap0` with a random MAC address, which netproxy drops. `10-tap0.link` pins it.
+- **Orb types** follow Amp's `a1` sizes, with a capacity limit for the host Mac ([mac-provider.md](mac-provider.md)).
 - **Repo restructured**: `golden-b/` became `golden/`, the scripts moved into `provider/`, and the
-  launchd plists are in the repo. HANDOFF.md, PROPOSAL.md and FINDINGS.md became the README and
+  launchd plists are in the repo. `HANDOFF.md`, `PROPOSAL.md`, and `FINDINGS.md` became the README and
   `docs/`.
 - **Golden closer to Amp-hosted orbs** (`orb-golden-b-new`, [hosted-comparison.md](hosted-comparison.md)):
   root shrunk to the 64 GB disk limit, GNOME purged (1124 packages to 819), `/tmp` on disk, no LLMNR

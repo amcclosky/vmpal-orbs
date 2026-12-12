@@ -1,26 +1,26 @@
-# The orbs' network: vmpal-netproxy
+# The Mac orbs' network: `vmpal-netproxy`
 
-Orbs reach public internet addresses and nothing else. They can't reach this Mac, its LAN, Tailscale,
-cloud metadata or each other. An orb VM has VMPal's network card switched off, and all of its traffic
-goes over vsock to `vmpal-netproxy`, a Go program on the Mac that decides what each connection may
+Mac orbs in morbs reach public internet addresses and nothing else. They can't reach the host Mac, its LAN, Tailscale,
+cloud metadata, or each other. An orb VM has VMPal's network card switched off, and all of its traffic
+goes over vsock to `vmpal-netproxy`, a Go program on the host Mac that decides what each connection may
 reach.
 
 ## Why not VMPal's network with a firewall
 
-VMPal's shared NAT lets a full VM reach the Mac (`192.168.64.1`, where Screen Sharing and rapportd
-answered) and the LAN router. Orbs run agent code with passwordless sudo, so a firewall inside the VM
-is no boundary. VMPal has no internet-only mode for full VMs, and `pf` rules on the Mac were rejected
-because they change this Mac's firewall for everything. Agent OS VMs are internet-only, but their NAT
+VMPal's shared NAT lets a full VM reach the host Mac (`192.168.64.1`, where Screen Sharing and rapportd
+answer) and the LAN router. Orbs run agent code with passwordless sudo, so a firewall inside the VM
+is no boundary. VMPal has no internet-only mode for full VMs, and `pf` rules on the host Mac were rejected
+because they change the Mac's firewall for everything. Agent OS VMs are internet-only, but their NAT
 is built into VMPal's per-VM process and isn't available to full VMs, and Agent OS runs no systemd or
 Docker.
 
 VMPal does offer `--network off` and `--vsock-forward <port>:<socket>:to-mac`, which joins a guest
-vsock port to a Unix socket on the Mac. vmpal-netproxy is built on those two.
+vsock port to a Unix socket on the host Mac. `vmpal-netproxy` is built on those two.
 
 ## How a packet leaves an orb
 
 ```
-orb VM (network off)                        this Mac
+orb VM (network off)                        host Mac
   app → tap0 (192.168.127.2)
       → gvforwarder ── vsock port 1024 ──→  VMPal ──→ ~/.local/state/vmpal-orbs/net.sock
                                                          → vmpal-netproxy: this orb's own gVisor stack
@@ -55,14 +55,14 @@ orb VM (network off)                        this Mac
 | 169.254/16 | Link-local, cloud metadata |
 | 224/4, 240/4 | Multicast, reserved, broadcast |
 | 192.0.0/24, 192.0.2/24, 198.18/15, 198.51.100/24, 203.0.113/24 | Reserved and documentation |
-| This Mac's own addresses | A Mac with a public address would otherwise be reachable (re-read every 5 s) |
+| The host Mac's own addresses | A Mac with a public address would otherwise be reachable (re-read every 5 s) |
 
 DNS sent to the gateway goes to 8.8.8.8 (`-dns`), never to the Mac's resolver, which would answer
 tailnet and LAN names. The proxy only dials IP addresses, never names. No IPv6 (the stack has no IPv6)
 and no ICMP: `ping` gets no answer. A refused TCP connection gets a reset at once, not a timeout.
 
-Besides the network, an orb shares nothing with this Mac: `golden/build.sh` turns off shared folders,
-clipboard, drag and drop and the GPU. VMPal's agent control stays on, since `dispatch.sh` runs its
+Besides the network, an orb shares nothing with the host Mac: `golden/build.sh` turns off shared folders,
+clipboard, drag and drop, and the GPU. VMPal's agent control stays on, since `dispatch.sh` runs its
 commands through it, and with it comes VMPal's Agent folder (`/media/VMPal/Agent`): a notes folder for
 that VM alone, on the Mac, writable and capped at 1 GB.
 

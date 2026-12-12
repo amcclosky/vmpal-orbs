@@ -1,187 +1,146 @@
-# vmpal-mini: Amp orbs as VMPal VMs on this Mac
+# morbs: MacOS and Modal Orbs
 
-vmpal-mini is a self-hosted [Amp orb provider](https://ampcode.com/docs/orbs/self-hosted). Each Amp
-orb is a full Linux VM in VMPal, cloned from a golden VM built to match Amp's own orb image. An orb
-reaches the internet only through vmpal-netproxy, which refuses this Mac, the LAN and Tailscale.
+**morbs** gives you self-hosted [Amp orb providers](https://ampcode.com/docs/orbs/self-hosted) and a scripted macOS [Amp runner](https://ampcode.com/docs/cli/runners). Run Linux orbs on your own Apple Silicon Mac with [VMPal](https://vmpal.app), run them elastically in the cloud on [Modal](https://modal.com) Sandboxes, or boot a macOS VM runner with Xcode and the iOS Simulator for Apple-platform work.
 
-What a VM gives an orb that a container can't: a real kernel, systemd as PID 1, a Docker daemon, and
-memory kept across pause and resume.
+## What morbs offers
 
-`modal/` is a second, separate backend: the same kind of provider running on Modal, with orbs as
-VM-runtime Modal Sandboxes that keep memory and disk across a pause. It shares nothing with the Mac's
-providers; see [docs/modal.md](docs/modal.md). The rest of this README is about the Mac.
+| Option | Runs on | Best for | Key traits |
+|---|---|---|---|
+| **Mac Linux orb provider** (personal or workspace) | Apple Silicon Mac (VMPal VMs) | Zero per-hour cloud cost, full systemd + Docker VMs, running multiple personal/workspace providers on one Mac | Full arm64 Debian 13 VMs, memory kept on pause, internet-only egress via `vmpal-netproxy`, isolated project snapshot pools per provider |
+| **Modal orb provider** (personal or workspace) | [Modal](https://modal.com) Sandboxes | Elastic cloud capacity, team-wide workspace orbs with no Mac to maintain, sizes up to `3xlarge` | VM-runtime x64 sandboxes from Amp's orb image, memory (up to 7 days) + disk snapshots, pay-per-second billing, preemptible provider container (~$7/month idle) |
+| **macOS VM Amp runner** | Apple Silicon Mac (VMPal macOS VM) | Xcode builds, iOS Simulator, and macOS-native testing (Amp orbs are Linux-only) | Scripted golden VM with Xcode, iOS Simulator, Portal, Desktop (with Screen Recording & Accessibility pre-granted), Terminal, Secrets, and optional workspace sharing |
 
-## How it fits together
+## Onboarding with Amp
 
-| Piece | Runs on | What it does |
-|---|---|---|
-| `provider/run.sh` | Mac, one launchd agent per provider token ([below](#several-providers-on-this-mac)) | Runs `amp orb provider provider/dispatch.sh` with that provider's token |
-| `provider/dispatch.sh` | Mac, once per job | Spawns, pauses and deletes orb VMs (below) |
-| `provider/orb-types` | (data) | Amp's orb sizes as CPUs and memory |
-| `netproxy/` | Mac, launchd agent `com.amcclosky.vmpal-orbs.netproxy` | The orbs' only network: a gVisor stack per orb that forwards only to public internet addresses ([docs/network.md](docs/network.md)) |
-| `golden/` | Mac, builds a VM | Builds the golden VM from Debian 13 and Amp's image, guest network included ([docs/golden.md](docs/golden.md)) |
-| `launchd/` | Mac | The agents' plists and `install.sh` |
-| `runner/` | Mac, makes VMs | A macOS VM that runs an Amp runner for macOS and iOS work, outside the provider; `build-golden.sh` builds its golden ([docs/mac-runner.md](docs/mac-runner.md)) |
-| `tools/orb-inventory.sh` | in an orb | Prints a comparable inventory of an orb ([docs/hosted-comparison.md](docs/hosted-comparison.md)) |
-| `orb-lifecycle-test/` | (separate repo) | A test project with `.agents/setup`, a service and a portal |
+The fastest way to set up any piece of morbs on a fresh Mac or Modal account is to satisfy its prerequisites, open an Amp thread, and paste the matching setup prompt below.
 
-### Amp's jobs, as VMPal operations
+For Mac setups, run the Amp thread directly on the target Apple Silicon Mac (for example with `amp` in a terminal). For Modal setups, you can run the thread from any machine or orb that has the Modal CLI configured.
 
-| Amp | vmpal-mini |
-|---|---|
-| Orb `ORB_ID` | A VM named `$ORB_ID` (`amp-<thread id without T->`), an APFS clone of the golden VM |
-| `spawn`, new | Clone, set CPUs and memory for `ORB_TYPE`, start (if this Mac has room), set the hostname, start Amp's `amp-headless-bootstrap.service` with `ORB_TOKEN` |
-| `spawn`, existing | Start it (a suspended VM resumes with its memory), restart the bootstrap |
-| `pause` | `vmpal suspend`: memory and disk kept, processes survive |
-| `pause` with `ORB_SNAPSHOT_ID` | Seal (credentials and machine identity removed), shut down, clone to `orb-snap-<id>` (`orb-snap.<name>-<id>` for another provider); each provider keeps its 25 most recently used (saved or spawned from) |
-| `spawn` with `ORB_SNAPSHOT_ID` | Clone from `orb-snap-<id>` instead of the golden |
-| `delete` | `vmpal delete --force --permanently` |
-| `ORB_IMAGE` | Every image maps to the arm64 golden (`DEFAULT_GOLDEN`, or `~/.config/vmpal-orbs/goldens`) |
+> **Keep tokens out of chat.** Never paste an Amp provider token (`aop_live_…`) or Modal token into a thread. Each prompt instructs Amp to pause so you can store the credential directly in a `chmod 600` file or a Modal Secret.
 
-### When a job goes wrong
+### 1. Mac Linux orb provider (personal)
 
-| What happens | What the provider does |
-|---|---|
-| A suspended orb's saved session won't restore (damaged, or macOS updated since) | Discards it (`vmpal stop --force`) and boots the orb afresh from its disk; Amp runs `.agents/resume` |
-| A resumed orb has no network (orbs cloned before `orb-golden-20261210b`: a suspend drops gvforwarder's vsock link, and its redial makes a tap0 netproxy ignores) | Restarts gvforwarder in the orb |
-| A running orb can't run commands | Restarts it |
-| `vmpal suspend` fails, or its saved memory would leave less than `MIN_FREE_DISK_GB` free | Shuts the orb down instead, disk kept, and says so |
-| This Mac has less than `MIN_FREE_DISK_GB` (20 GB) free | Fails a new orb with exit 3 and says what to delete; existing orbs still start |
-| VMPal shuts an orb down instead of suspending it (GPU on) | Says the memory was lost, not "memory kept" |
-| A project snapshot isn't on this Mac | Starts from the golden; Amp runs `.agents/setup` |
-| A project snapshot was made from another golden, or the golden was rebuilt since (`~/.config/vmpal-orbs/lineage/` records each orb's and snapshot's golden and its disk's time) | Deletes the snapshot and says so in the thread's setup log; starts from the golden, Amp runs `.agents/setup` and saves a new snapshot |
-| The golden is missing or not shut down; a clone, seal or delete fails; netproxy is down; the bootstrap doesn't start | Fails the job with `error: <what went wrong>. <what to do>`, leaving no half-made orb: a new orb whose spawn fails after its clone (no room, no network, no bootstrap) is deleted |
-| A snapshot pause of a suspended orb, with no room on this Mac to boot it for sealing | Fails the pause with exit 3 and says why; the orb stays suspended, and Amp retries |
+**Prerequisites**
+- An Apple Silicon Mac (16 GB+ RAM; 32 GB+ recommended for running several orbs at once) with 100 GB+ free disk space
+- [VMPal](https://vmpal.app) installed in `/Applications/VMPal.app`
+- [Homebrew](https://brew.sh), Go (`brew install go`), and the [Amp CLI](https://ampcode.com/install)
+- An Amp account (you will create a provider token in **Settings → Orbs → Add Provider**)
 
-`provider/verify-lifecycle.sh` checks the normal lifecycle and these failures, on VMs of its own
-(`vmpal-verify-*`, deleted at the end) in about 3 minutes: a damaged saved session, a lost network,
-a failed suspend, a GPU orb, a missing snapshot, a snapshot pause with no room, another job holding
-the snapshots lock, a missing golden, a running golden, a failed clone, a spawn that fails after its
-clone, a nearly full disk, log rotation, a failed seal, bootstrap or delete, a stuck running orb,
-netproxy being down, pruning the least recently used snapshot, two providers' separate snapshot
-pools, and the 25-snapshot default. It never touches other VMs, the
-real logs or the real netproxy, and prunes only its own snapshots. Run it after changing
-`dispatch.sh` or the golden.
+**Prompt to copy**
 
-Every job is idempotent and holds a per-orb lock, so Amp's retries are safe. Measured: a new orb
-spawns in 5 to 6 s, a resume takes about 10 s, a snapshot pause 2 to 3 s, a delete 1 s. Amp allows 5
-minutes (10 for a snapshot pause).
+```text
+Set up a personal morbs Linux orb provider on this Mac from https://github.com/amcclosky/vmpal-orbs.
 
-## Orb types and this Mac's limits
-
-`provider/orb-types` has three types, the same sizes as Amp's built-in a1.small, a1.medium and
-a1.large. No `ORB_TYPE` means medium.
-
-| Type | vmpal-mini | Amp-hosted equivalent |
-|---|---|---|
-| small | 2 CPUs, 4 GB (VMPal's smallest VM) | a1.small |
-| medium (default) | 4 CPUs, 8 GB | a1.medium |
-| large | 8 CPUs, 16 GB | a1.large |
-
-Any other type fails with the list of types this Mac runs. Amp's a1.xxlarge and a1.3xlarge (16 CPUs,
-32 or 44 GB) don't fit this Mac.
-
-Disk is 64 GB per orb (the guest sees 57.6 GB), where Amp-hosted orbs have 60 GB.
-
-Amp sends `delete` when a thread is deleted, never when it's archived. **Idle Orb Cleanup** is on for
-vmpal-mini (Amp's **Settings → Orbs**, Edit), so Amp also deletes an orb once its thread, archived or
-not, has been idle for the days set there. Until then every orb keeps its disk, and a suspended one
-also keeps its memory on disk (`state.vzvmsave`, up to its memory size). The provider keeps
-`MIN_FREE_DISK_GB` (default 20) free: below it no new orb starts, and a pause shuts the orb down
-instead of saving its memory.
-
-This Mac has 12 CPUs and 32 GB. Every start, fresh or resumed, counts what all running VMs use (orbs,
-golden builds, the user's own VMs) and fails with a clear message when the total would pass **12 CPUs
-or 24 GB**, leaving 8 GB for macOS. That allows three medium orbs at once, or six small.
-Suspended orbs use no memory and don't count. `MAX_ORB_CPUS` and `MAX_ORB_MEMORY_GB` in
-`provider/run.sh`'s environment change the limits.
-
-Amp only sends a type the provider lists. Add the three names in Amp's **Settings → Orbs**, on
-vmpal-mini's Edit dialog; Amp's API can't set them.
-
-## Set up this Mac
-
-```sh
-brew install go                      # netproxy's build
-netproxy/build.sh                    # vmpal-netproxy (Mac) and gvforwarder (guest), tests first
-golden/build.sh orb-golden-<date> --create   # about 15 minutes; see docs/golden.md
-# the provider token from Amp's Settings → Orbs, in ~/.config/vmpal-orbs/provider-token (mode 600)
-launchd/install.sh                   # netproxy and every provider; re-run after changing a plist or the netproxy build
+Read README.md, docs/mac-provider.md, docs/golden.md, and docs/network.md first, then walk me through the setup end to end:
+1. Check prerequisites on this Mac: Apple Silicon, VMPal CLI (/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli), Homebrew, Go, Python 3, and the Amp CLI. Install Go with Homebrew if missing.
+2. Clone the repository (ask where if not already cloned) and build vmpal-netproxy and gvforwarder with `netproxy/build.sh`.
+3. Build a fresh Linux golden VM with `golden/build.sh orb-golden-$(date +%Y%m%d) --create`, then update `DEFAULT_GOLDEN` in `provider/run.sh` to match it.
+4. Check this Mac's CPU cores, RAM, and free disk space, and set `MAX_ORB_CPUS` and `MAX_ORB_MEMORY_GB` in `provider/run.sh` so macOS keeps at least 8 GB of RAM free. Adjust `provider/orb-types` if this Mac can fit larger types or should cap at smaller ones.
+5. Do not ask me to paste any secret into this thread. Tell me to open Amp's Settings -> Orbs -> Add Provider, create a personal provider, and save the `aop_live_...` token directly into `~/.config/vmpal-orbs/providers/personal.token` with mode 600 (giving me the exact `mkdir`/`chmod`/write steps to run locally). Wait for me to confirm it is saved.
+6. Run `launchd/install.sh` to install and start both `vmpal-netproxy` and the `personal` provider launchd agents.
+7. Tell me to finish the Amp web UI setup on the provider's Edit dialog: add the orb types from `provider/orb-types` (`small`, `medium`, `large`) with `medium` as default, and turn on Idle Orb Cleanup.
+8. Verify the installation with `provider/status.sh` and `provider/verify-lifecycle.sh`, and report the results.
 ```
 
-`provider/run.sh` sets `DEFAULT_GOLDEN`. Test a new golden on real threads before pointing it there
-([docs/golden.md](docs/golden.md#test-a-golden-on-real-threads)).
+### 2. Mac Linux orb provider (workspace or additional account)
 
-## Operate
+One Mac can serve multiple Amp orb providers at once (for example, a personal provider plus a workspace provider). They share `vmpal-netproxy`, the golden VM, and the Mac's CPU/RAM/disk guardrails, while each provider gets its own launchd agent, log, and isolated project snapshot pool.
 
-| Task | Command |
+**Prerequisites**
+- An Apple Silicon Mac already set up with morbs (or the prerequisites from #1 if starting fresh)
+- Workspace Admin access in Amp (for a workspace provider: **Workspace Settings → Orbs → Add Orb Provider**) or a second Amp account
+
+**Prompt to copy**
+
+```text
+Add a workspace (or additional account) morbs Linux orb provider on this Mac using https://github.com/amcclosky/vmpal-orbs.
+
+Read docs/mac-provider.md (especially "Several providers on one Mac") and provider/providers.sh first, then set it up:
+1. Check whether this Mac already has the repo, built `netproxy/bin/vmpal-netproxy`, a built Linux golden VM (`DEFAULT_GOLDEN` in `provider/run.sh`), and running `com.amcclosky.vmpal-orbs.netproxy`. If any of those are missing on a fresh Mac, set them up first (Go, `netproxy/build.sh`, `golden/build.sh orb-golden-$(date +%Y%m%d) --create`, `DEFAULT_GOLDEN`, and Mac CPU/RAM limits in `provider/run.sh`).
+2. Ask me for a short local name `<name>` for this provider (letters, digits, `.`, `_`, `-`; for example the workspace slug).
+3. Do not ask me to paste the token into this thread. Tell me to create the provider in Amp (Workspace Settings -> Orbs -> Add Orb Provider as a workspace admin, or personal Settings -> Orbs -> Add Provider for another account) and save the `aop_live_...` token directly to `~/.config/vmpal-orbs/providers/<name>.token` with mode 600. Wait for me to confirm it is saved.
+4. Check available disk space against the snapshot pool budget (~5 GB per snapshot, default `KEEP_SNAPSHOTS=25` per provider) and warn me if `KEEP_SNAPSHOTS` should be lowered for this Mac.
+5. Run `launchd/install.sh netproxy provider:<name>` so the new provider starts without disrupting any existing providers on this Mac.
+6. Remind me to add the orb types (`small`, `medium`, `large`) and turn on Idle Orb Cleanup in the new provider's Edit dialog on ampcode.com.
+7. Run `provider/status.sh` to confirm the new agent, netproxy, and snapshot pool are healthy.
+```
+
+### 3. Modal orb provider (personal or workspace)
+
+Run self-hosted orbs in [Modal](https://modal.com) Sandboxes with no local hardware. Each provider lives in its own Modal environment, runs a preemptible provider container (~$7/month), and bills running orbs by the second.
+
+**Prerequisites**
+- A [Modal](https://modal.com) account authenticated locally (`modal token new`)
+- Python 3 with the `modal` 1.7 SDK (`pip install modal==1.7.0`)
+- An Amp orb provider token (**Settings → Orbs → Add Provider** for personal, or **Workspace Settings → Orbs → Add Orb Provider** as a workspace admin)
+
+**Prompt to copy**
+
+```text
+Set up a morbs orb provider on Modal from https://github.com/amcclosky/vmpal-orbs.
+
+Read docs/modal.md, modal/app.py, modal/dispatch.py, and modal/orb-types first, then set it up end to end:
+1. Check prerequisites: Python 3, `modal==1.7.0`, and active Modal CLI authentication (`modal profile current`). If Modal isn't authenticated yet, guide me through `modal token new`.
+2. Ask me for two short names: the provider name `<name>` (lowercase letters, digits, hyphens, e.g. `my-team` or `personal`) and a dedicated Modal environment `<env>` for this provider (each provider needs its own Modal environment so image cleanup never collides). Create the Modal environment with `modal environment create <env>` if it doesn't exist.
+3. Do not ask me to paste the Amp provider token into this thread or write it to disk. Guide me to create the provider in Amp (personal Settings -> Orbs -> Add Provider, or Workspace Settings -> Orbs -> Add Orb Provider as a workspace admin) and store the `aop_live_...` token straight into a Modal Secret in environment `<env>` named `amp-orbs-<name>-token` with key `AMP_ORB_PROVIDER_TOKEN` (either in the Modal dashboard or by running `modal secret create -e <env> amp-orbs-<name>-token AMP_ORB_PROVIDER_TOKEN=...` locally). Wait for me to confirm the secret exists.
+4. Verify the secret exists in `<env>` with `modal secret list -e <env>` (without printing its value), then deploy with `ORBS_PROVIDER=<name> modal deploy -e <env> modal/app.py`.
+5. Tell me to configure the provider's Edit dialog in Amp: add orb types `small`, `medium`, `large`, `xxlarge`, and `3xlarge` with `medium` as default, enable Idle Orb Cleanup (7 days, matching Modal's memory snapshot lifetime), and turn on Public Portals if desired.
+6. Check that the provider started with `ORBS_PROVIDER=<name> MODAL_ENVIRONMENT=<env> python modal/app.py status` (keepalive launches it within 5 minutes). Ask if I also want to run the lifecycle verification suite in a separate throwaway Modal environment (`MODAL_ENVIRONMENT=<verify-env> python modal/verify.py`, ~6 minutes, a few cents — keep it out of `<env>` so it never collides with the live provider's pinned base images).
+```
+
+### 4. macOS VM Amp runner (Xcode & iOS Simulator)
+
+Amp orbs are Linux-only. For macOS and iOS development, morbs builds a scripted macOS golden VM in VMPal and clones it into a persistent [Amp runner](https://ampcode.com/docs/cli/runners) with Xcode, an iOS Simulator runtime, Homebrew, mise-managed CLI tools, and the Portal, Desktop, and Terminal tabs enabled.
+
+> **Workspace sharing & Apple licensing:** The runner LaunchAgent enables `--share` by default, which shares the VM with the signed-in account's workspace. Apple's licence allows macOS VMs for development and testing, and whether sharing a macOS VM across a workspace fits that licence isn't settled (see [docs/mac-runner.md](docs/mac-runner.md#limits)). Remove `--share` during setup if you want a personal-only runner.
+
+**Prerequisites**
+- An Apple Silicon Mac with [VMPal](https://vmpal.app) installed
+- `/Applications/Xcode.app` installed on the host Mac (copied into the VM so the VM needs no Apple ID)
+- ~150 GB+ free disk space (for the ~25 GB macOS IPSW cache, ~8 GB iOS Simulator runtime cache, and VM disk)
+- An Amp account for device login inside the VM
+
+**Prompt to copy**
+
+```text
+Set up a macOS VM Amp runner on this Mac using morbs (https://github.com/amcclosky/vmpal-orbs).
+
+Read docs/mac-runner.md, runner/build-golden.sh, runner/mac-runner.sh, runner/guest/mise.toml, and runner/guest/com.vmpal-orbs.amp-runner.plist first, then set it up end to end:
+1. Check prerequisites on this Mac: Apple Silicon, VMPal CLI (/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli), `/Applications/Xcode.app`, free disk space (~150 GB+ recommended), and CPU/RAM headroom (the VM uses 4 CPUs and 8 GB by default, and macOS allows at most 2 running macOS VMs at once).
+2. Ask me two quick questions before creating the runner:
+   - What runner name to use (default `vmpal-mac-runner`).
+   - Whether this runner should be personal-only or shared with my workspace (`--share` is on by default in `runner/guest/com.vmpal-orbs.amp-runner.plist`; remind me that Apple's licence question around sharing a macOS VM with a workspace isn't settled, and that the VM uses VMPal's shared NAT which can reach this Mac and its LAN). If personal-only, remove `--share` from the plist.
+3. Build the macOS golden VM with `runner/build-golden.sh mac-runner-golden-$(date +%Y%m%d)`. This downloads Apple's macOS IPSW (~25 GB), installs macOS, sets up VMPal Tools, passwordless sudo, the Amp CLI, mise tools/Homebrew/serve-sim, Xcode + the iOS Simulator runtime from this Mac, and grants Screen Recording and Accessibility for the Desktop tab. If VMPal Tools or System Settings permissions need UI interaction, handle them with `vmpal ui` or tell me what to click on the VM screen.
+4. Update `MAC_RUNNER_GOLDEN` (and `MAX_ORB_CPUS` / `MAX_ORB_MEMORY_GB` if needed for this Mac) in `runner/mac-runner.sh` to point to the new golden VM.
+5. Clone and start the runner with `runner/mac-runner.sh create <runner-name>`. When `amp login` prints the device-login URL and code, show them to me and wait while I approve the sign-in in my browser.
+6. Verify with `runner/mac-runner.sh status <runner-name>` and confirm `amp runner desktop status` reports Allowed for both Screen Recording and Accessibility. Remind me that the VM won't auto-start after a Mac reboot unless configured (`docs/mac-runner.md#after-the-mac-restarts`).
+```
+
+## Documentation
+
+| Document | Covers |
 |---|---|
-| Health | `provider/status.sh` (below) |
-| Agent detail | `launchctl print gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (`.provider.<name>` for another provider, `.netproxy`) |
-| Restart | `launchctl kickstart -k gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (likewise) |
-| Stop | `launchctl bootout gui/$(id -u)/com.amcclosky.vmpal-orbs.provider` (likewise) |
-| Logs | `~/Library/Logs/vmpal-orbs/provider.log` (`provider.<name>.log` for another provider), `~/Library/Logs/vmpal-orbs/netproxy.log`; each job moves one past 10 MB (`LOG_MAX_MB`) to `<log>.1` |
-| VMs | `/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli list` |
+| [docs/mac-provider.md](docs/mac-provider.md) | Mac Linux orb provider: architecture, Amp job mapping, failure recovery, orb types, capacity limits, running multiple providers, operations, and known gaps |
+| [docs/golden.md](docs/golden.md) | Building and updating the Debian 13 arm64 golden VM, package parity with Amp's image, and `--check` upstream tracking |
+| [docs/network.md](docs/network.md) | `vmpal-netproxy`: vsock internet-only egress filtering, blocked IP ranges, guest limits, and operations |
+| [docs/modal.md](docs/modal.md) | Modal Sandboxes orb provider: architecture, image digest pinning, costs, deployment, operations, and known gaps |
+| [docs/mac-runner.md](docs/mac-runner.md) | macOS VM Amp runner: scripted golden build, mise tools, Xcode & iOS Simulator, Desktop TCC grants, network trade-offs, and Apple licensing note |
+| [docs/hosted-comparison.md](docs/hosted-comparison.md) | Side-by-side comparison of Amp-hosted orbs and morbs Mac VMPal orbs |
+| [docs/history.md](docs/history.md) | Chronological record of design decisions |
 
-`provider/status.sh` shows this Mac's health in about a second, and only reads. It covers every
-provider's agent, netproxy's agent and socket, the CPUs and memory running VMs use against `MAX_ORB_CPUS` and
-`MAX_ORB_MEMORY_GB`, free disk against `MIN_FREE_DISK_GB`, running and suspended orbs, project
-snapshots, and the latest warnings and errors in every provider's log and netproxy's. `--check-upstream` also runs
-`golden/fetch-upstream.py --check`, which says whether Amp changed its orb runtime since the golden's
-fetch. A line marked PROBLEM needs a look, and the script then exits 1. It reads the limits from the
-environment, like `dispatch.sh`, so pass the provider's values if you changed them.
+## Repository layout
 
-Run one `amp orb provider` per token: two on the same token each start their own orbs. Each provider
-updates amp and restarts itself. Restarting netproxy cuts every orb's connections for a few seconds; the orbs
-reconnect on their own, except those cloned before `orb-golden-20261210b` ([docs/network.md](docs/network.md#operate)).
+| Directory | Purpose |
+|---|---|
+| `provider/` | Mac orb provider (`run.sh`, `dispatch.sh`, `providers.sh`, `orb-types`, `status.sh`, `verify-lifecycle.sh`) |
+| `golden/` | Linux golden VM builder (`build.sh`, `fetch-upstream.py`, Ansible playbook) |
+| `netproxy/` | Go vsock network proxy (`vmpal-netproxy` + Linux `gvforwarder` + unused macOS `macfwd`) |
+| `launchd/` | macOS LaunchAgent plists and `install.sh` for netproxy and Mac providers |
+| `modal/` | Modal Sandboxes orb provider (`app.py`, `dispatch.py`, `orb-types`, `verify.py`) |
+| `runner/` | macOS VM Amp runner (`build-golden.sh`, `mac-runner.sh`, guest config, optional `pf`/`macfwd` network isolation) |
+| `tools/` | In-orb diagnostics (`orb-check.sh`, `orb-inventory.sh`) |
+| `docs/` | Detailed technical documentation |
 
-Never print a provider token (`~/.config/vmpal-orbs/provider-token`, `providers/*.token`).
+## License
 
-## Several providers on this Mac
-
-This Mac serves several Amp orb providers at once, such as the personal vmpal-mini and one for
-another account or workspace: one `amp orb provider` per provider token, each its own launchd agent
-and log (`provider/providers.sh`). vmpal-mini keeps the paths it had before there were others.
-
-| Provider | Token (mode 600) | launchd agent | Log | Project snapshots |
-|---|---|---|---|---|
-| vmpal-mini | `~/.config/vmpal-orbs/provider-token` | `com.amcclosky.vmpal-orbs.provider` | `provider.log` | `orb-snap-<id>` |
-| `<name>` | `~/.config/vmpal-orbs/providers/<name>.token` | `com.amcclosky.vmpal-orbs.provider.<name>` | `provider.<name>.log` | `orb-snap.<name>-<id>` |
-
-Each provider has its own pool of project snapshots and keeps its 25 most recently used
-(`KEEP_SNAPSHOTS`), so one account's snapshots never evict, or serve, another's. A snapshot takes
-about 5 GB, so two full pools take about 260 GB of this Mac's 926 GB disk (648 GB free when this was
-set), well clear of the disk guard. Orbs are named after their thread, so two providers' orbs never
-share a name, a lock or a lineage file.
-
-They share everything else, because it belongs to this Mac: `dispatch.sh`, the golden, the CPU and
-memory limits (every running VM counts, whichever provider started it), the disk guard and netproxy.
-
-To add one, named `<name>` here:
-
-1. Create the provider in Amp as the account it serves: **Add Provider** in that account's personal
-   **Settings → Orbs**, or **Add Orb Provider** in a workspace's (a workspace admin), and save the
-   `aop_live_…` token, shown once, in `~/.config/vmpal-orbs/providers/<name>.token`, mode 600.
-2. `launchd/install.sh provider:<name>` starts its agent and leaves the others running.
-3. Add the orb types small, medium and large in its **Edit** dialog, as for vmpal-mini.
-
-To remove one: `launchctl bootout gui/$(id -u)/com.amcclosky.vmpal-orbs.provider.<name>`, then
-delete its plist in `~/Library/LaunchAgents` and its token.
-
-## Known gaps
-
-- **One Mac, no failover.** Project snapshots live only here.
-- **Nothing runs after this Mac restarts until someone logs in.** netproxy and the providers are
-  LaunchAgents in the user's session (`RunAtLoad`, `KeepAlive`), and this Mac has FileVault on, so
-  it waits at the unlock screen and can't log in by itself. A login starts them again.
-- **A snapshot pause loses that orb's memory.** VMPal clones only a shut-down VM. Only the pause that
-  saves a project snapshot pays this; Amp then runs `.agents/resume`.
-- **The golden is Debian 13 with Amp's image's pieces**, where Amp's image is Debian 12. Amp's smoke
-  test passes; `golden/fetch-upstream.py --check` says when Amp's image changes.
-- **Amp-hosted orbs set no MemoryHigh; Amp's bootstrap gives self-hosted ones one.** The golden
-  overrides it, so a runaway command is OOM-killed instead of throttled forever.
-- **No IPv6 and no ping** from orbs (netproxy forwards IPv4 TCP and UDP).
-- Don't test with `amp threads continue -x`: it runs on the local executor, not in the orb. Wake orb
-  threads from the web app or with a message.
-
-History: [docs/history.md](docs/history.md).
+[MIT](LICENSE)
