@@ -1,20 +1,30 @@
 # Amp-hosted and Mac Linux orbs
 
-Match CPU and memory first: compare `a1.small` with `small` or `a1.medium` with `medium`. The [Mac provider](mac-provider.md) uses a different architecture and package source, so identical sizes do not guarantee identical builds.
+Amp's `a1.small` and `a1.medium` match the [Mac provider's `small` and `medium`](provider-reference.md#orb-sizes) in CPU count and memory. They differ in CPU architecture and package sources.
 
-| Check | Amp-hosted Linux orb | Mac Linux orb |
+| Resource | Amp-hosted Linux orb | Mac Linux orb |
 | --- | --- | --- |
-| CPU and VM | x86_64, Firecracker | arm64, VMPal |
-| Tools | Hosted template, system Python | [Golden recipe](golden.md), Python via uv, Debian Git and ImageMagick |
-| Docker | Check daemon availability separately from the CLI | Engine, Buildx and Compose installed. Start with `sudo systemctl start docker` |
-| Desktop | Chrome on x86_64 | `amp orb desktop ensure` installs Chromium on first use. The build smoke test skips the browser check |
-| Storage | About 60 GB, disk-backed `/tmp` | 64 GB cap, about 56 GiB usable, disk-backed `/tmp` |
-| Networking | Hosted network and E2B services | [Public IPv4 through netproxy](network.md), no `envd.service` |
+| CPU and VM | x86_64 on Firecracker | arm64 on VMPal |
+| Python | System Python | Python from `uv` |
+| Git and ImageMagick | Amp template builds | Debian packages |
+| Docker | The CLI alone does not indicate a running daemon. | The VM includes Engine, Buildx, and Compose. The daemon starts on demand with `sudo systemctl start docker`. |
+| Desktop | Chrome on x86_64 | `amp orb desktop ensure` installs Chromium on first use. The build smoke test skips the browser check. |
+| Disk | About 60 GB | 64 GB limit, about 56 GiB usable |
+| Network | Hosted network and E2B services | [Public IPv4 through netproxy](network.md), no `envd.service` |
 
 ## Memory limits
 
-Both configurations use a hard workload limit without swap. The Mac golden sets `MemoryHigh=infinity` so a command that exhausts memory reaches `MemoryMax` and the kernel can kill it instead of throttling it indefinitely. Amp's cgroup validator can flag this setting and the missing E2B daemon.
+Both configurations store `/tmp` on disk and enforce a hard memory limit without swap. The Mac golden VM sets `MemoryHigh=infinity`. A command that exhausts memory reaches `MemoryMax`, where the kernel can stop the command instead of throttling it indefinitely. `sudo amp-validate-workload-cgroups` can flag both `MemoryHigh` and the missing `envd.service`.
 
-## Compare a project
+## Inventory commands
 
-Run the same [inventory script](../tools/orb-inventory.sh) through the agent shell in both orbs. Start with `bash tools/orb-inventory.sh sys`. Use `svc` for services and `pkgs` for installed packages. Review `env` locally and redact private values before sharing. Reserve `mem` for disposable threads: it deliberately exhausts memory. Use `after` to inspect the result.
+The [inventory script](../tools/orb-inventory.sh) runs in the agent shell of either orb. Its output reflects the current thread's environment.
+
+| Command | Output or effect |
+| --- | --- |
+| `bash tools/orb-inventory.sh sys` | Operating system, CPU, memory, and limits |
+| `bash tools/orb-inventory.sh svc` | Services |
+| `bash tools/orb-inventory.sh pkgs` | Installed packages |
+| `bash tools/orb-inventory.sh env` | Environment variables. Output can contain private values. |
+| `bash tools/orb-inventory.sh mem` | **Exhausts memory.** Suitable only for a disposable thread. |
+| `bash tools/orb-inventory.sh after` | Memory events and kernel logs after the memory test |

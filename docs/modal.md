@@ -1,63 +1,53 @@
-# Linux orbs on Modal
+# Deploy Linux orbs on Modal
 
-Each Amp orb runs in an x64 Modal Sandbox with the VM runtime. A separate provider container handles Amp jobs, even when no orbs are active. **Use one Modal environment per provider.** Providers in the same environment can share a cached image and delete it out from under each other.
+Review [Modal costs and limits](provider-reference.md#modal-costs) before you deploy. Use a dedicated environment for each provider. If two providers share an environment, either provider can delete a cached image the other needs.
 
-## Deploy a provider
+## Choose the environment
 
-Use a Python 3 virtual environment on a machine or orb with Modal access. From the repository root, run `python -m pip install modal==1.7.0`. If needed, sign in with `modal token new`. Check access with `modal environment list`.
+Run these commands at the repository root in a Python 3 virtual environment. Keep the same shell open for the deployment.
 
-1. Set `ORBS_PROVIDER` to a name of 1–40 lowercase letters, digits or hyphens. Set `MODAL_ENVIRONMENT` to a dedicated environment. Replace both placeholders and skip the create command if the environment exists.
+1. Install the SDK with `python -m pip install modal==1.7.0`.
+2. If you need to sign in, run `modal token new`.
+3. Run `modal environment list` to check access.
+4. Choose a provider name with 1 to 40 lowercase letters, digits, or hyphens. Replace both placeholders:
 
-   ```sh
-   export ORBS_PROVIDER='<name>'
-   export MODAL_ENVIRONMENT='<env>'
-   modal environment create "$MODAL_ENVIRONMENT"
-   ```
+	```sh
+	export ORBS_PROVIDER='<name>'
+	export MODAL_ENVIRONMENT='<env>'
+	```
 
-2. In Amp, open **Settings → Orbs → Add Provider**, or **Workspace Settings → Orbs → Add Orb Provider** as an admin. Copy the token directly into the Modal dashboard's **Secrets** panel in the chosen environment. Name the secret `morbs-<name>-token` and use the key `AMP_ORB_PROVIDER_TOKEN`. Keep the value out of files, chat and shell history.
-3. Confirm the secret name, deploy and check the provider call:
+5. If the environment does not exist, run `modal environment create "$MODAL_ENVIRONMENT"`.
 
-   ```sh
-   modal secret list -e "$MODAL_ENVIRONMENT"
-   modal deploy -e "$MODAL_ENVIRONMENT" modal/app.py
-   python modal/app.py status
-   ```
+## Store the token in Modal
 
-4. Allow up to five minutes for `keepalive`. Status reports a running or queued call, so also check that Amp shows the provider online. In **Edit**, add the [orb types](#sizes-and-cost), choose `medium` as default and enable **Idle Orb Cleanup**. Seven days matches the memory snapshot lifetime. Start a thread on the provider and run `uname -m` (expect `x86_64`).
+Keep the token out of chat, files, and shell history.
 
-## Sizes and cost
+1. In Amp, open **Settings** and select **Orbs**, then **Add Provider**. For a workspace, open **Workspace Settings** as an admin and select **Orbs**, then **Add Orb Provider**.
+2. In the Modal dashboard, select your dedicated environment. Open **Secrets**.
+3. Create `morbs-<name>-token` with the name you set in `ORBS_PROVIDER`. Paste the Amp token into the value for `AMP_ORB_PROVIDER_TOKEN`.
+4. Run `modal secret list -e "$MODAL_ENVIRONMENT"`. Check that the secret name matches.
 
-The [size file](../modal/orb-types) defines hard limits. The sandbox requests half of each limit. Modal bills by the second for the greater of requested and actual usage. One Modal core corresponds to two vCPUs.
+## Deploy and test the provider
 
-| Type | CPU limit (cores) | Memory limit (GiB) |
-| --- | ---: | ---: |
-| `small` | 1 | 4 |
-| `medium` | 2 | 8 |
-| `large` | 4 | 16 |
-| `xxlarge` | 8 | 32 |
-| `3xlarge` | 8 | 44 |
+1. Run `modal deploy -e "$MODAL_ENVIRONMENT" modal/app.py`.
+2. Allow up to five minutes for `keepalive` to start the provider. Run `python modal/app.py status`.
+3. Check that Amp shows the provider online. The status command also counts queued calls.
+4. In the provider's **Edit** dialog, add the [Modal orb sizes](provider-reference.md#orb-sizes). Choose `medium` as the default. Set **Idle Orb Cleanup** to seven days to match the memory snapshot lifetime.
+5. Select the provider in a new Amp thread. Run `uname -m` in the orb and check for `x86_64`.
 
-Budget separately for the preemptible provider (0.125 cores and 512 MiB) and snapshot storage. Paused orbs use no sandbox compute. Check [Modal pricing](https://modal.com/pricing) before deploying.
+## Manage the deployment
 
-## Operations
+In a new shell, [set both environment variables](#choose-the-environment) before you run any commands.
 
-Keep both variables set in your shell. A redeploy leaves the current provider call running. Run `python modal/app.py restart` between jobs to pick up the deployment. The [app](../modal/app.py) limits the provider to one container. `keepalive` checks every five minutes and starts a call if none is running or queued.
+- To diagnose a failed start, check the thread's setup log and the `provider` function logs under `morbs-<name>`. Find the orb in **Sandboxes** by its `orb` tag.
+- After a redeploy, wait for active jobs to finish. Run `python modal/app.py restart` to replace the current provider call.
+- Before you stop the app, pause active orbs to save their disks. Run `modal app stop -e "$MODAL_ENVIRONMENT" "morbs-$ORBS_PROVIDER"`.
+- To restart services after a [disk boot](provider-reference.md#modal-jobs-and-recovery), put the startup commands in `.agents/resume`.
 
-- Inspect the `provider` function logs under `morbs-<name>` and the thread's setup log. Find orbs in **Sandboxes** by the `orb` tag. Unknown sizes, scheduling failures and the `MAX_RUNNING_ORBS` limit (10 by default) return exit 3.
-- To stop the app, pause active orbs first so they save their disks. Run `modal app stop -e "$MODAL_ENVIRONMENT" "morbs-$ORBS_PROVIDER"`.
-- To test [dispatch.py](../modal/dispatch.py), use a separate throwaway environment: `MODAL_ENVIRONMENT='<verify-env>' python modal/verify.py`. The suite creates billable resources and cleans up its test app.
+## Test the dispatcher
 
-## What survives a pause
+The [lifecycle tests](../modal/verify.py) create billable resources. Use a separate throwaway environment so test cleanup cannot delete a provider's images. Replace `<verify-env>` with the test environment name:
 
-The dispatcher starts Docker and Amp directly because the sandbox lacks systemd. A pause saves the disk, then attempts a memory snapshot. A project snapshot uses a second sandbox to strip thread credentials from a copy. The pool retains the 25 most recently used images by default. A new orb uses a matching project snapshot or the base image.
-
-Memory snapshots are experimental on the VM runtime. If restoration fails, the boot image disappears or the seven-day memory chain has less than an hour left, the orb boots from disk. Use `.agents/resume` to restart services. Modal rewrites `/etc/hosts`, so the dispatcher restores missing entries for portals.
-
-Every 15 minutes, maintenance checkpoints disks, stops unclaimed sandboxes and attempts to move 23-hour-old orbs to fresh sandboxes before the 24-hour limit. A crash can lose work since the last successful checkpoint. The `morbs-<name>-state` volume holds disk and snapshot records and the default image digest. Maintenance checks Amp's image every six hours, refreshes it on runtime changes or after seven days, and retains replaced images for eight days. Custom images bypass this pinning.
-
-## Known gaps
-
-- Private and metadata addresses time out. Only public destinations are reachable.
-- Each memory resume can leave a defunct `tini` process because PID 1 does not reap it.
-- Memory snapshots expire automatically and cannot be deleted on demand. A crash between disk capture and recording can leave an unlisted disk snapshot.
-- Terminal, project snapshots from a real `.agents/setup` and 23-hour rotation still need verification in Amp threads.
+```sh
+MODAL_ENVIRONMENT='<verify-env>' python modal/verify.py
+```

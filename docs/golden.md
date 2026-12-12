@@ -1,43 +1,57 @@
-# Linux golden VM
+# Update the Linux golden VM
 
-The [Mac provider](mac-provider.md) clones a shut-down Debian 13 arm64 VM for each new orb without a valid project snapshot. For a first install, [prepare the Mac](mac-provider.md#prepare-the-mac). For an update, build a separate candidate so the provider can keep serving threads.
+Build a separate VM so the [Mac provider](mac-provider.md) can keep serving threads during the update. For a first installation, [prepare the Mac](mac-provider.md#prepare-the-mac) first.
 
 ## Check for updates
 
-From the repository root, run `golden/fetch-upstream.py --check`. Exit 0 means the tracked inputs match `golden/upstream/MANIFEST.json`. Exit 10 means refresh them and rebuild. Other errors need investigation.
+At the repository root, run `golden/fetch-upstream.py --check` or include the check in `provider/status.sh --check-upstream`.
 
-The [fetcher](../golden/fetch-upstream.py) compares image build steps, environment settings and contents of Amp's tool installer, root filesystem layer, Wayland stack and smoke test. It ignores timestamp-only changes and releases that only replace the Amp binary. It does not track every base OS package update.
+Use the [fetcher's exit code](../golden/fetch-upstream.py) to decide whether to rebuild:
+
+- `0`: Keep the current VM. The tracked inputs match `golden/upstream/MANIFEST.json`.
+- `10`: Build a candidate. Amp changed a build step, an environment setting, or a tracked file.
+- Any other code: Resolve the error before you rebuild.
+
+Check base OS package updates separately. The fetcher tracks Amp's tool installer, root filesystem layer, Wayland stack, and smoke test. It ignores changes to timestamps or the Amp binary alone.
 
 ## Build a candidate
 
-Choose an unused name. Allow 4 CPUs, 8 GB of memory and a 64 GB disk limit. Start [netproxy](network.md) before running the lifecycle suite.
+Allow 4 CPUs, 8 GB of RAM, and a 64 GB disk limit. Check that `morbs-netproxy` is running. The lifecycle suite creates and deletes test VMs.
 
-```sh
-golden=orb-golden-$(date +%Y%m%d-%H%M)
-golden/fetch-upstream.py
-golden/build.sh "$golden" --create
-DEFAULT_GOLDEN="$golden" provider/verify-lifecycle.sh
-```
+1. Choose an unused VM name. Refresh the cached inputs and [build the VM](../golden/build.sh):
 
-The [builder](../golden/build.sh) fetches missing inputs automatically, but reuses a local manifest. The [playbook](../golden/ansible/golden.yml) runs inside VMPal OS, installs the tools and Amp services, removes the GNOME desktop and swap, and shrinks root to fit the disk cap. The build uses VMPal networking for downloads. Sealing clears machine identity and credentials, shuts down the VM and switches it to the proxy.
+	```sh
+	golden=orb-golden-$(date +%Y%m%d-%H%M)
+	golden/fetch-upstream.py
+	golden/build.sh "$golden" --create
+	```
 
-To retry an existing candidate, omit `--create`. Use `--tags net` for guest networking changes or `--no-seal` for inspection. Never select an unsealed VM as the default.
+2. Leave the sealed VM shut down. Run `DEFAULT_GOLDEN="$golden" provider/verify-lifecycle.sh`.
+3. For a first installation, [finish the host setup](mac-provider.md#prepare-the-mac) after the tests pass. For an existing provider, [test the candidate in a thread](#test-a-candidate) before you switch.
 
 ## Test a candidate
 
-1. On an existing provider, choose an unarchived test thread without a VM. Set `id` to its thread ID without `T-`. Check the name is free, then clone the candidate on the host:
+Choose an unarchived test thread on the provider. Check that the thread has no VM. In the same host shell, set `id` to the thread ID without `T-`.
 
-   ```sh
-   vmpal() { /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli "$@"; }
-   vmpal list
-   vmpal clone "$golden" --name "amp-${id:?set the thread ID}"
-   ```
+1. Check that `amp-$id` is available:
 
-2. Message that thread in Amp. The dispatcher starts the existing clone. `amp threads continue -x` runs locally and cannot check the orb.
-3. In the orb, run `bash tools/orb-check.sh` from a morbs checkout. Check project setup, Docker, a portal, Desktop with Chromium, Terminal and pause/resume. Review `sudo amp-validate-workload-cgroups` against the [hosted differences](hosted-comparison.md). Archive the test thread when finished.
-4. After approval, set the fallback in `provider/run.sh` and [restart each affected agent](mac-provider.md#operations) between jobs. Keep the prior VM for rollback. Existing orbs keep their disks.
+	```sh
+	vmpal() {
+		/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli "$@"
+	}
+	vmpal list
+	```
 
-## Build limits
+2. Run `vmpal clone "$golden" --name "amp-${id:?set the thread ID}"`.
+3. Send the thread a message in Amp to start the clone. Avoid `amp threads continue -x` because it runs locally.
+4. In the orb, run `bash tools/orb-check.sh` in a morbs checkout. Compare `sudo amp-validate-workload-cgroups` with the [expected differences](hosted-comparison.md#memory-limits).
+5. Check project setup, Docker, a portal, **Desktop** with Chromium, and **Terminal**. Pause and resume the orb. Archive the test thread when you finish.
+6. After approval, set the fallback for `DEFAULT_GOLDEN` in `provider/run.sh` to the candidate name. [Restart each affected provider](mac-provider.md#restart-a-provider) between jobs. Keep the prior VM for rollback.
 
-- The root shrink expects EFI, root and trailing swap. It stops on unexpected partitions and checks the filesystem UUID. Inspect `/run/initramfs/amp-orb-shrink-root.log` in the guest if it fails.
-- Amp's public arm64 image uses Debian 12 packages. The golden uses Debian 13 packages and runs Amp's installer directly. A new helper or a project pinned to another Debian release may need extra packages. Check the smoke test and a real project before switching.
+## Retry a failed build
+
+If the VM exists, omit `--create`. For changes to guest networking alone, use `--tags net`. For inspection, use `--no-seal`. Never select an unsealed VM as the default.
+
+If the root partition fails to shrink, inspect `/run/initramfs/amp-orb-shrink-root.log` in the guest. Check the filesystem UUID and partition order. The [playbook](../golden/ansible/golden.yml) expects EFI, root, then swap.
+
+If a helper or project setup fails, check its package requirements. Amp's public arm64 image uses Debian 12 packages. The golden VM runs Amp's installer on Debian 13.
