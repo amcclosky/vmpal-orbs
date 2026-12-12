@@ -72,22 +72,27 @@ The runner's flags ([Amp's runner docs](https://ampcode.com/docs/cli/runners)) g
 `setup` rewrites the LaunchAgent from `runner/guest` and restarts the runner with the new flags,
 keeping its sign-in. Restarting it cuts off threads mid-turn: check none is running first.
 
-### Desktop: Screen Recording and Accessibility, once per VM
+### Desktop: Screen Recording and Accessibility, from the golden
 
-macOS keeps these grants in each VM, so a new runner needs them once (the golden has none). The
-runner asks for them when it starts. On the VM's screen (`vmpal show <name>`, or the VM's window in
-VMPal; VMPal signs in at the lock screen):
+The Desktop tab needs Screen Recording and Accessibility for **Amp Desktop Helper**, and threads'
+own `screencapture` and `osascript` need them for **amp**. `build-golden.sh` grants all four in the
+golden by clicking System Settings through VMPal, and clones start with them: macOS keeps them in
+the disk's TCC database. Nothing can write that database directly (System Integrity Protection),
+and only an MDM can pre-approve these, so clicking is the only way.
+
+A grant matches the app's bundle ID (the helper) or path (`~/.amp/bin/amp`) and its signature's
+identifier and Amp's team ID, not the helper's versioned folder, so it holds when `amp` updates
+itself. Tested on a fresh clone: `amp runner desktop status` said Allowed for both, and a copy of
+the helper in another version's folder reported both granted too.
+
+`amp runner desktop status` in a VM shows the helper's. To grant them by hand in a VM made from an
+older golden, on its screen (`vmpal show <name>`; VMPal signs in at the lock screen):
 
 1. System Settings › Privacy & Security › Screen & System Audio Recording: turn on **Amp Desktop
-   Helper**, then click **Quit & Reopen**. Click **+**, press ⌘⇧G, type `~/.amp/bin/amp`, choose
-   **Open**, and turn on **amp**.
-2. Privacy & Security › Device Control and Data Access (Accessibility before macOS 27): turn on
-   **Amp Desktop Helper**, enter the account's password, then add **amp** with **+** as above.
-
-The Desktop tab needs the helper's grants; `amp`'s let threads' own `screencapture` and
-`osascript` see and control the screen. `amp` is signed by Amp, so its grants outlive its updates.
-`amp runner desktop status` in the VM shows both as Allowed. An agent can do all of this with
-VMPal's screen tools (`vmpal_act`, and `vmpal_type_password` for the password, which VMPal keeps).
+   Helper**, then click **Quit & Reopen**. Click **+**, press ⌘⇧G, type `~/.amp/bin/`, press
+   Return, type `amp`, press Return, and check **amp** is on.
+2. Privacy & Security › Device Control and Data Access (Accessibility before macOS 27): the same
+   two, typing the account's password when asked.
 
 ## Signing in
 
@@ -169,7 +174,10 @@ build`, then `xcrun simctl boot`, `install` and `launch`.
    `click --text` and `type --file` (or the VMPal MCP's `vmpal_act`), then runs the script again.
 4. Passwordless sudo, with the password VMPal keeps (passed in an environment variable).
 5. The Amp CLI, then `tools` and `xcode` as above.
-6. Removes any Amp sign-in and shell history, and shuts down. A golden stays shut down: VMPal
+6. The Desktop grants above. It turns on VMPal Tools in Accessibility first, so VMPal reads the
+   screen as a tree, then switches on or adds (with +) each app, and types the account's password
+   when macOS asks. If that fails it prints what to click and waits.
+7. Removes any Amp sign-in and shell history, and shuts down. A golden stays shut down: VMPal
    clones only a shut-down VM.
 
 Every step is skipped when done, so run it again after anything stops it. Point

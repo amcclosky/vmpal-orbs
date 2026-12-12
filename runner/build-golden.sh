@@ -11,7 +11,9 @@
 #   4. Passwordless sudo for the account, with the password VMPal keeps
 #   5. The Amp CLI, then `mac-runner.sh tools` (mise: Command Line Tools, tmux, node, Homebrew, ...)
 #      and `mac-runner.sh xcode` (this Mac's Xcode and an iOS Simulator runtime)
-#   6. Shut down. The golden must stay shut down: VMPal clones only a shut-down VM.
+#   6. Screen Recording and Accessibility for Amp Desktop Helper and amp (the Desktop tab), by
+#      clicking System Settings with vmpal ui; it prints what to click if that fails
+#   7. Shut down. The golden must stay shut down: VMPal clones only a shut-down VM.
 #
 # It holds one of the two macOS VM slots and 4 CPUs / 8 GB while it runs.
 set -euo pipefail
@@ -70,7 +72,8 @@ if [ "$(state)" = absent ]; then
   vmpal create --file "$ipsw" --name "$vm" --cpus 4 --memory 8 --disk 128 >/dev/null
 fi
 vmpal wait "$vm" --until installed --timeout 1h
-vmpal set "$vm" --unshare Downloads --clipboard off --drag-and-drop off --local-network off \
+vmpal set "$vm" --unshare Downloads >/dev/null 2>&1 || true  # fails once it's unshared
+vmpal set "$vm" --clipboard off --drag-and-drop off --local-network off \
   --network on --network-mode shared >/dev/null
 [ "$(state)" = running ] || vmpal start "$vm" --background --timeout 5m >/dev/null
 
@@ -111,7 +114,92 @@ fi
 runner tools
 runner xcode
 
-# 6. Nothing of a runner's in the golden: no Amp sign-in (mac-runner.sh login makes one per VM).
+# 6. Screen Recording and Accessibility for Amp Desktop Helper and amp, which a runner's Desktop tab
+# and its threads' own screenshots need. macOS keeps them in the disk's TCC database, so clones
+# start with them. Nothing can write that database (SIP), and only an MDM can pre-approve, so this
+# clicks System Settings on the VM's screen. macOS matches a grant by the app's bundle ID or path
+# and its signature's identifier and team, not the helper's versioned folder, so it outlasts amp's
+# updates.
+ui() { vmpal ui "$vm" "$@" >/dev/null; }
+pane() {
+  vmpal exec "$vm" -- /usr/bin/open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?$1" >/dev/null
+  sleep 3
+}
+# From the screen's tree: "on|off x y" for <name>'s switch, or "add x y" for the list's + button.
+find_on_screen() {  # switch <name> | add
+  vmpal ui "$vm" tree 2>/dev/null | /usr/bin/python3 -c '
+import re, sys
+lines = sys.stdin.read().splitlines()
+pos = lambda l: re.search(r"\((\d+),(\d+)\)", l).groups()
+for i, l in enumerate(lines):
+    if sys.argv[1] == "add" and "button “Add”" in l:
+        print("add", *pos(l)); break
+    if sys.argv[1] == "switch" and "text “%s” (" % sys.argv[2] in l and "check box" in lines[i + 1]:
+        print("on" if "[checked]" in lines[i + 1] else "off", *pos(lines[i + 1])); break' "$@"
+}
+# macOS asks for the account's password to change Accessibility; VMPal types the one it keeps.
+password_if_asked() {
+  sleep 2
+  vmpal ui "$vm" observe --find "Modify Settings" 2>/dev/null | grep -q '^1 match' || return 0
+  local pw; pw=$(mktemp); chmod 600 "$pw"
+  vmpal info "$vm" --show-password --json | /usr/bin/python3 -c \
+    'import json,sys; sys.stdout.write(json.load(sys.stdin)["account"]["password"] or "")' >"$pw"
+  ui type --file "$pw"; rm -f "$pw"
+  ui key Return; sleep 2
+}
+# Switch <name> on in the pane shown, or add it with + (which adds it switched on).
+turn_on() {  # <name as listed> <folder> <file>
+  local s x y; read -r s x y <<<"$(find_on_screen switch "$1")"
+  case $s in
+    on) return 0 ;;
+    off) ui click "$x" "$y" ;;
+    *) read -r s x y <<<"$(find_on_screen add)"; [ "$s" = add ] || return 1
+       ui click "$x" "$y"; password_if_asked
+       # The file dialog: go to the folder, pick the file by typing its name, open it.
+       ui wait --text Cancel --timeout 10000
+       ui key cmd+shift+g; sleep 1; ui type "$2/"; sleep 1; ui key Return; sleep 2
+       ui type "$3"; sleep 1; ui key Return; sleep 2 ;;
+  esac
+  password_if_asked
+  [ "$(find_on_screen switch "$1" | cut -d' ' -f1)" = on ]
+}
+desktop_ok() {
+  [ "$(vmpal exec "$vm" -- /bin/zsh -lc 'amp runner desktop status' 2>/dev/null | grep -c ': Allowed')" = 2 ]
+}
+grant_desktop() {
+  local home hv p
+  vmpal show "$vm" >/dev/null  # the screen tools need the VM's display
+  home=$(vmpal exec "$vm" -- /bin/sh -c 'echo $HOME')
+  desktop_ok || true  # amp runner desktop status installs the helper
+  hv=$(vmpal exec "$vm" -- /bin/sh -c 'ls ~/.amp/bin/amp-desktop-helper | tail -1')
+  pane Privacy_Accessibility
+  # VMPal Tools first, so the screen reads as a tree. Until then only OCR finds its row, and its
+  # switch is at the list's right edge, where System Settings opens.
+  if [ -z "$(find_on_screen switch "VMPal Tools")" ]; then
+    y=$(vmpal ui "$vm" observe --find "VMPal Tools" | sed -n 's/.*“VMPal Tools” ([0-9]*,\([0-9]*\)).*/\1/p' | head -1)
+    [ -n "$y" ] && { ui click 926 "$y"; password_if_asked; }
+  fi
+  for p in Privacy_Accessibility Privacy_ScreenCapture; do
+    pane $p
+    turn_on amp "$home/.amp/bin" amp || return 1
+    turn_on "Amp Desktop Helper" "$home/.amp/bin/amp-desktop-helper/$hv" "Amp Desktop Helper" || return 1
+  done
+  # Prompts left from before the grants ("... would like to control this Mac"), then Settings.
+  while vmpal ui "$vm" observe --find "Open System Settings" 2>/dev/null | grep -q '^1 match'; do
+    ui click --text "Open System Settings"; sleep 2
+  done
+  vmpal exec "$vm" -- /usr/bin/osascript -e 'quit app "System Settings"' >/dev/null 2>&1 || true
+  desktop_ok
+}
+if ! desktop_ok; then
+  log "granting Screen Recording and Accessibility to Amp Desktop Helper and amp"
+  grant_desktop ||
+    wait_for desktop_ok "in System Settings > Privacy & Security, turn on Amp Desktop Helper and amp
+  (~/.amp/bin/amp; add it with +) under both Screen & System Audio Recording and Device Control
+  and Data Access, typing the account's password when asked (docs/mac-runner.md)"
+fi
+
+# 7. Nothing of a runner's in the golden: no Amp sign-in (mac-runner.sh login makes one per VM).
 vmpal exec "$vm" -- /bin/sh -c 'rm -rf ~/.local/share/amp ~/.zsh_history ~/.zsh_sessions' >/dev/null
 log "shutting down"
 vmpal stop "$vm" --timeout 2m >/dev/null || vmpal stop "$vm" --force >/dev/null
