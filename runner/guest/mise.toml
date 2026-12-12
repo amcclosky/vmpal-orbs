@@ -58,6 +58,13 @@ sleep = 0
 disksleep = 0
 displaysleep = 0
 
+# Nor starts its screen saver, which locks the screen: the Desktop tab would show the lock screen.
+[[bootstrap.settings.macos.defaults_entries]]
+domain = "com.apple.screensaver"
+key = "idleTime"
+host = "current"
+value = 0
+
 # The runner is a LaunchAgent of this account, so the account has to sign in at boot by itself.
 [bootstrap.settings.macos.expect]
 filevault = false
@@ -71,4 +78,30 @@ if [ ! -x /opt/homebrew/bin/brew ]; then
   NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 fi
 /opt/homebrew/bin/brew --version | head -1
+~/.local/bin/mise run serve-sim
 """
+
+# serve-sim, which `amp orb simulator serve` runs to show a Simulator in a portal. amp pins a version
+# and looks for it in ~/.amp/serve-sim/<version>; the path is in amp's binary. amp updates itself,
+# so the agent below checks every hour and installs the version the new amp names.
+[tasks.serve-sim]
+run = """
+v=$(strings -a ~/.local/bin/amp | sed -n 's|.*/\\.amp/serve-sim/\\([0-9][0-9.]*[0-9]\\).*|\\1|p' | head -1)
+[ -n "$v" ] || { echo "serve-sim: ~/.local/bin/amp names no serve-sim version" >&2; exit 1; }
+d=~/.amp/serve-sim/$v
+if [ ! -x "$d/node_modules/.bin/serve-sim" ]; then
+  mkdir -p "$d" && cd "$d" && npm install --no-audit --no-fund --silent "serve-sim@$v"
+fi
+echo "serve-sim $v"
+"""
+
+[bootstrap.macos.launchd.agents.serve-sim]
+program = "~/.local/bin/mise"
+args = ["run", "serve-sim"]
+run_at_load = true
+start_interval = 3600
+process_type = "Background"
+environment = { PATH = "/usr/bin:/bin:/usr/sbin:/sbin" }  # mise run adds node from [tools]
+working_directory = "~"
+stdout_path = "~/Library/Logs/serve-sim.log"
+stderr_path = "~/Library/Logs/serve-sim.log"

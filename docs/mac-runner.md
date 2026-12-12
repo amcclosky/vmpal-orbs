@@ -9,6 +9,7 @@ thread on it shares the one machine. Amp's orb runtime is Linux-only, so macOS o
 ```sh
 runner/build-golden.sh <golden>        # build the macOS golden the runners are cloned from
 runner/mac-runner.sh create [<name>]   # clone the golden, set it up, sign in, start the runner
+runner/mac-runner.sh setup  [<name>]   # rewrite the runner's LaunchAgent from runner/guest, restart it
 runner/mac-runner.sh login  [<name>]   # sign in again (a device link), restart the runner
 runner/mac-runner.sh tools  [<name>]   # apply runner/guest/mise.toml: tools, Homebrew, settings
 runner/mac-runner.sh xcode  [<name>]   # install this Mac's Xcode and an iOS Simulator runtime
@@ -26,7 +27,8 @@ runner/mac-runner.sh delete [<name>]   # delete the VM, and its Amp sign-in with
 |---|---|
 | macOS 27.2.1, the account VMPal made (signs in at boot), passwordless sudo, VMPal Tools | `build-golden.sh` |
 | Command Line Tools, tmux, Node (LTS), ripgrep, gh, jq, uv (mise shims), Homebrew | `runner/guest/mise.toml`, applied by `tools` |
-| No automatic macOS or App Store downloads and installs, no sleep | the same `mise.toml` |
+| No automatic macOS or App Store downloads and installs, no sleep, no screen saver | the same `mise.toml` |
+| serve-sim, for `amp orb simulator serve` | the same `mise.toml`, checked hourly |
 | Xcode 27.2 and the iOS 27.2 Simulator runtime | `xcode`, from this Mac |
 | The Amp CLI; the runner's LaunchAgent and the VM's name | `build-golden.sh`; `create` |
 
@@ -39,12 +41,53 @@ runner/mac-runner.sh delete [<name>]   # delete the VM, and its Amp sign-in with
    `MAX_ORB_MEMORY_GB`), so live orbs keep room.
 3. Runs `runner/guest/setup-runner.sh` in the VM: names the VM after the runner, makes `~/code`,
    and writes the LaunchAgent `com.vmpal-orbs.amp-runner`, which runs `amp --no-tui --runner-id
-   <name> --discover-dirs` in `~/code` and restarts it if it exits. It is a launchd job because
+   <name> --discover-dirs --remote-control-portals --desktop --remote-control-terminal --amp-env
+   --share` in `~/code` and restarts it if it exits (see [Thread tabs](#thread-tabs-secrets-and-sharing)). It is a launchd job because
    `vmpal exec` ends the processes it starts.
 4. Signs in (below), loads the LaunchAgent and waits until `amp runner list` in the VM shows it.
 
 Threads start in `~/code` or any Git checkout up to two levels beneath it. Clone a repository there
 (from a thread, or `vmpal exec`) and it shows up in the picker. The runner updates itself.
+
+## Thread tabs, Secrets and sharing
+
+The runner's flags ([Amp's runner docs](https://ampcode.com/docs/cli/runners)) give its threads:
+
+- **Portal** (`--remote-control-portals`): `amp orb service start <name> --command '...' --portal`
+  serves a dev server in the thread's Portal tab. For the iOS Simulator:
+  `amp orb service start simulator --command 'amp orb simulator serve' --portal`, with an iPhone
+  booted (`xcrun simctl boot <udid>`).
+- **Desktop** (`--desktop`): the VM's display, seen and controlled from the thread. It needs the
+  macOS permissions below.
+- **Terminal** (`--remote-control-terminal`): a shell in tmux, which `mise.toml` installs.
+- **Secrets & Env Vars** (`--amp-env`): the variables set on ampcode.com reach the thread's
+  commands, without restarting the runner. Shared, the runner gets only the workspace's and the
+  project's, not personal ones, for every thread including your own.
+- **Sharing** (`--share`): the runner is shared with the workspace of the account it is signed in
+  to, which for `vmpal-mac-runner` is AlmostProd (`amp account list` in the VM shows the account).
+  Members see it under Shared Runners, and their threads run as the VM's account, with its
+  sign-ins. To stop sharing, remove `--share` from `runner/guest/com.vmpal-orbs.amp-runner.plist`
+  and run `setup`.
+
+`setup` rewrites the LaunchAgent from `runner/guest` and restarts the runner with the new flags,
+keeping its sign-in. Restarting it cuts off threads mid-turn: check none is running first.
+
+### Desktop: Screen Recording and Accessibility, once per VM
+
+macOS keeps these grants in each VM, so a new runner needs them once (the golden has none). The
+runner asks for them when it starts. On the VM's screen (`vmpal show <name>`, or the VM's window in
+VMPal; VMPal signs in at the lock screen):
+
+1. System Settings › Privacy & Security › Screen & System Audio Recording: turn on **Amp Desktop
+   Helper**, then click **Quit & Reopen**. Click **+**, press ⌘⇧G, type `~/.amp/bin/amp`, choose
+   **Open**, and turn on **amp**.
+2. Privacy & Security › Device Control and Data Access (Accessibility before macOS 27): turn on
+   **Amp Desktop Helper**, enter the account's password, then add **amp** with **+** as above.
+
+The Desktop tab needs the helper's grants; `amp`'s let threads' own `screencapture` and
+`osascript` see and control the screen. `amp` is signed by Amp, so its grants outlive its updates.
+`amp runner desktop status` in the VM shows both as Allowed. An agent can do all of this with
+VMPal's screen tools (`vmpal_act`, and `vmpal_type_password` for the password, which VMPal keeps).
 
 ## Signing in
 
@@ -84,9 +127,14 @@ which applies only what differs, so it is safe to run again (a second run takes 
   updates by themselves, so nothing changes or restarts under a running thread. macOS 27 still
   checks for updates (`softwareupdate --schedule` says on); it ignores the setting that turns
   checking off.
-- `pmset`: no sleep.
+- `pmset`: no sleep, and no screen saver, which would lock the screen the Desktop tab shows.
 - Checks it can't fix: FileVault is off and the account logs in at boot, which the runner needs.
 - The `bootstrap` task installs Homebrew in `/opt/homebrew`, for threads that run `brew install`.
+- The `serve-sim` task installs [serve-sim](https://github.com/EvanBacon/serve-sim), which
+  `amp orb simulator serve` runs, in `~/.amp/serve-sim/<version>`, with the version that the
+  installed `amp` names. The runner updates `amp` by itself and a new one may pin a newer
+  serve-sim, so the LaunchAgent `dev.mise.serve-sim` runs the task every hour
+  (`~/Library/Logs/serve-sim.log`).
 
 To add a tool for every runner, add it to `mise.toml`, run `tools` on the running runner, and on
 the golden when you next update it.
@@ -158,5 +206,6 @@ Two stricter options are in the repo, unused:
   worktrees.
 - **The guest sees a 926 GiB disk**, capped at 128 GB by VMPal (Xcode and the iOS runtime take
   about 25 GB of it). Watch free space with `vmpal info <name>` before big builds.
-- Apple's licence allows macOS VMs for development and testing, which one person's threads are.
-  Don't share the runner with a workspace (`--share`) without checking that.
+- Apple's licence allows macOS VMs for development and testing. The runner is shared with a
+  workspace (`--share`) anyway, at the owner's request; whether that use fits the licence isn't
+  settled.

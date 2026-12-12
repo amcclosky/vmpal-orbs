@@ -14,6 +14,14 @@
 		<string>--runner-id</string>
 		<string>@RUNNER_ID@</string>
 		<string>--discover-dirs</string>
+		<!-- Thread tabs: Portal, Desktop (this VM's display) and Terminal (tmux). -->
+		<string>--remote-control-portals</string>
+		<string>--desktop</string>
+		<string>--remote-control-terminal</string>
+		<!-- Secrets & Env Vars from ampcode.com; shared, it gets only workspace and project ones. -->
+		<string>--amp-env</string>
+		<!-- Shared with the signed-in account's workspace (docs/mac-runner.md). -->
+		<string>--share</string>
 	</array>
 	<key>WorkingDirectory</key>
 	<string>@HOME@/code</string>

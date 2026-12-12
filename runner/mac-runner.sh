@@ -3,6 +3,7 @@
 # (docs/mac-runner.md). Not part of the orb provider: Amp doesn't start, pause or delete it.
 #
 #   runner/mac-runner.sh create [<name>]   clone the macOS golden, start it, set it up, sign in
+#   runner/mac-runner.sh setup  [<name>]   rewrite the runner's LaunchAgent from runner/guest, restart it
 #   runner/mac-runner.sh login  [<name>]   sign the runner in to Amp (a link to open), start it
 #   runner/mac-runner.sh tools  [<name>]   apply runner/guest/mise.toml (tools, Homebrew, settings)
 #   runner/mac-runner.sh xcode  [<name>]   install this Mac's Xcode and an iOS Simulator runtime
@@ -73,6 +74,15 @@ runner_up() {
 
 signed_in() { ! guest --timeout 30s -- "$HOME_IN_VM/.local/bin/amp" account list 2>&1 | grep -q 'No saved accounts'; }
 
+# Name the VM and write the runner's LaunchAgent from runner/guest (do_login then loads it).
+setup_guest() {
+  start_vm
+  guest -- mkdir -p /tmp/mac-runner
+  for f in setup-runner.sh "$LABEL.plist"; do vmpal cp "$HERE/guest/$f" "$vm:/tmp/mac-runner/" >/dev/null; done
+  guest --timeout 2m -- /bin/sh /tmp/mac-runner/setup-runner.sh "$vm"
+  guest -- rm -rf /tmp/mac-runner
+}
+
 do_login() {
   start_vm
   if signed_in; then
@@ -104,13 +114,10 @@ case $cmd in
     vmpal clone "$GOLDEN" --name "$vm" >/dev/null
     vmpal set "$vm" --cpus "$CPUS" --memory "$MEMORY_GB" --network on --network-mode shared \
       --local-network off --clipboard off --drag-and-drop off >/dev/null
-    start_vm
-    guest -- mkdir -p /tmp/mac-runner
-    for f in setup-runner.sh "$LABEL.plist"; do vmpal cp "$HERE/guest/$f" "$vm:/tmp/mac-runner/" >/dev/null; done
-    guest --timeout 2m -- /bin/sh /tmp/mac-runner/setup-runner.sh "$vm"
-    guest -- rm -rf /tmp/mac-runner
+    setup_guest
     do_login
     ;;
+  setup) setup_guest; do_login ;;
   login) do_login ;;
   tools)
     # mise and runner/guest/mise.toml: command-line tools, Homebrew, no automatic updates, no sleep.
@@ -195,5 +202,5 @@ case $cmd in
     done
     fail "$vm is still there after vmpal delete. Look in VMPal (vmpal info $vm)"
     ;;
-  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
