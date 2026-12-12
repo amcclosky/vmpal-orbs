@@ -23,7 +23,7 @@ Mapping onto Modal, all in app amp-orbs-<provider> of the current Modal environm
                       request. A spawn past MAX_RUNNING_ORBS running orbs fails with exit 3.
   delete           -> terminate, delete the orb's images and its record
   base image       -> base.json: Amp's image pinned by digest, since Modal keeps its first pull of a tag.
-                      maintain pins a new one when Amp changes the orb runtime or the old one is 90 days old
+                      maintain pins a new one when Amp changes the orb runtime or the old one is 7 days old
 
 Modal sandboxes run no systemd: spawn points Docker at the cgroupfs driver and starts the bootstrap
 itself, detached and as `user`. What the provider can't fix fails the job with
@@ -59,7 +59,7 @@ DEFAULT_IMAGE = "us-central1-docker.pkg.dev/amp-prod-0/amp-orb/amp-orb:latest"
 # (base.json), checked this often. It pins a newer one when Amp changes the orb runtime (not the amp binary,
 # which the orb updates as it starts) or when the pinned one is BASE_MAX_AGE old.
 BASE_CHECK_EVERY = int(os.environ.get("ORBS_BASE_CHECK_EVERY", 6 * 3600))
-BASE_MAX_AGE = 90 * 24 * 3600
+BASE_MAX_AGE = 7 * 24 * 3600  # also brings the Debian packages Amp updates without changing its build
 # Running orbs this provider allows at once: a cost cap, as this Mac's CPU and memory limit is for vmpal-mini.
 MAX_RUNNING_ORBS = int(os.environ.get("MAX_RUNNING_ORBS", "10"))
 # Project snapshots each provider keeps, least recently used first out.
@@ -69,6 +69,8 @@ MEMORY_SNAPSHOT_LIFE = 7 * 24 * 3600  # from the first snapshot in a chain; re-s
 MEMORY_SNAPSHOT_MARGIN = 3600  # restore only with this much left, so the restored orb can pause again
 # A replaced base image is deleted once no memory snapshot can need it; images made from it keep working.
 BASE_KEEP_REPLACED = MEMORY_SNAPSHOT_LIFE + 24 * 3600
+# Debian's static tini (apt package tini, in modal/app.py's image), copied into each orb at spawn.
+TINI = os.environ.get("ORBS_TINI", "/usr/bin/tini-static")
 # What spawn starts in the orb. modal/verify.py replaces it, since its fake token can't connect.
 BOOTSTRAP = os.environ.get("ORBS_BOOTSTRAP", "amp orb bootstrap")
 # A sandbox ends at Modal's 24-hour limit: maintain moves an orb running this long into a new one.
@@ -227,25 +229,18 @@ if [ -f /etc/docker/daemon.json ] && grep -q systemd /etc/docker/daemon.json; th
   printf '{\n\t"exec-opts": ["native.cgroupdriver=cgroupfs"]\n}\n' >/etc/docker/daemon.json
 fi
 # PID 1 is Modal's runch-agent, which doesn't reap orphans: Chrome alone leaves dozens of zombies a day.
-# So dockerd and the bootstrap start under this subreaper, which adopts their orphans and reaps them.
+# So dockerd and the bootstrap start under `reap`: `tini -s`, which spawn copies in, adopts their orphans
+# and reaps them.
 install -d /usr/local/lib/amp-orbs
-cat >/usr/local/lib/amp-orbs/reaper.py <<'REAPER'
-import ctypes, os, signal, sys
-ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
-child = os.fork()
-if child == 0:
-    os.execvp(sys.argv[1], sys.argv[1:])
-for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2):
-    signal.signal(s, lambda n, _: os.kill(child, n))
-while True:
-    pid, status = os.wait()
-    if pid == child:
-        sys.exit(os.waitstatus_to_exitcode(status) % 256)
-REAPER
-reaper=$(command -v python3 >/dev/null && echo /usr/local/lib/amp-orbs/reaper.py || true)
+cat >/usr/local/lib/amp-orbs/reap <<'REAP'
+#!/bin/sh
+[ -x /usr/local/lib/amp-orbs/tini ] && exec /usr/local/lib/amp-orbs/tini -s -- "$@"
+exec "$@"
+REAP
+chmod 755 /usr/local/lib/amp-orbs/reap
 if command -v dockerd >/dev/null && ! pgrep -x dockerd >/dev/null; then
   # The launcher waits on dockerd rather than exit, since an exiting orphan stays a zombie under PID 1.
-  setsid ${reaper:+python3 "$reaper"} sh -c 'dockerd >>/var/log/dockerd.log 2>&1 &
+  setsid /usr/local/lib/amp-orbs/reap sh -c 'dockerd >>/var/log/dockerd.log 2>&1 &
     for i in $(seq 60); do [ -S /var/run/docker.sock ] && chmod 666 /var/run/docker.sock && break; sleep 1; done
     wait' \
     </dev/null >/dev/null 2>&1 &
@@ -261,8 +256,7 @@ set -e
 f=/home/user/.amp-bootstrap.log
 [ -f "$f" ] || install -m 600 -o user -g user /dev/null "$f"
 cd /home/user
-reaper=$(command -v python3 >/dev/null && echo /usr/local/lib/amp-orbs/reaper.py || true)  # see PREPARE
-setsid ${reaper:+python3 "$reaper"} setpriv --reuid=user --regid=user --init-groups -- \
+setsid /usr/local/lib/amp-orbs/reap setpriv --reuid=user --regid=user --init-groups -- \
   env HOME=/home/user USER=user LOGNAME=user SHELL=/bin/bash bash -lc "exec $ORBS_BOOTSTRAP" \
   </dev/null >>"$f" 2>&1 &
 echo "$!"
@@ -387,6 +381,7 @@ def do_spawn():
             else:
                 sb, made, rec = boot_from_disk(rec, spec)
     try:
+        copy_tini(sb)
         code, out = sh(sb, PREPARE, env={"ORB_ID": ORB_ID}, timeout=60)
         if code:
             log(f"warning: preparing the orb failed: {out[-300:]}")
@@ -407,6 +402,22 @@ def do_spawn():
     rec.update(state="running", sandbox=sb.object_id, type=orb_type, memory=None)
     write(orb_path(ORB_ID), rec)
     log("bootstrap started")
+
+
+def copy_tini(sb):
+    """Copy the provider's static tini into the orb, where PREPARE's `reap` runs dockerd and the bootstrap
+    under it. Without it, the orb runs, but its orphans stay zombies."""
+    try:
+        data = Path(TINI).read_bytes()
+        p = sb.exec("sh", "-c", "f=/usr/local/lib/amp-orbs/tini; install -d ${f%/*} && cat >$f.new && "
+                    "chmod 755 $f.new && mv $f.new $f", timeout=60)  # mv: a running tini keeps its old file
+        p.stdin.write(data)
+        p.stdin.write_eof()
+        p.stdin.drain()
+        if p.wait():
+            raise RuntimeError(p.stderr.read()[-300:])
+    except Exception as e:
+        log(f"warning: tini wasn't copied into the orb, so nothing reaps its orphans: {type(e).__name__}: {e}")
 
 
 def boot_from_disk(rec, spec):

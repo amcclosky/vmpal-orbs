@@ -48,7 +48,8 @@ Every 6 hours the maintenance pass reads Amp's image from its registry and pins 
   Desktop stack, helper scripts, git). Not the `amp` binary, which changes with every release and
   which an orb updates as it starts. Amp's builders stamp new timestamps, so the same files arrive in
   new layer digests several times a day; the check compares the files, as `golden/fetch-upstream.py` does.
-- **The pinned image is 90 days old**, which also picks up Debian's updates.
+- **The pinned image is 7 days old**, which brings the packages Amp updates without changing its build
+  steps, such as Debian's, within a week.
 
 A replaced image is deleted 8 days later, once no memory snapshot can need it. Disks and project
 snapshots made from it keep working. A spawn with an `ORB_IMAGE` other than Amp's uses that image as is.
@@ -74,7 +75,7 @@ boots from the pool's image: if the pool prunes it while the orb's chain needs i
 its disk instead.
 
 `modal/verify.py` checks all of this on its own app (`amp-orbs-verify`, deleted at the end) in about
-4 minutes, for a few cents. Run it after changing `dispatch.py`:
+6 minutes, for a few cents. Run it after changing `dispatch.py`:
 
 ```sh
 MODAL_ENVIRONMENT=dev-sandbox python modal/verify.py [case...]
@@ -122,8 +123,10 @@ orbs on Hobby, Individual and Teams plans.
 - **Tested with a real thread on AlmostProd**: the bootstrap's connection, Docker, portals, the Desktop,
   and a pause and memory resume in which processes, a running service and its portal survived. Not yet:
   Terminal, a project snapshot from a real `.agents/setup`, and the 23-hour move outside the verifier.
-- **PID 1 is Modal's `runch-agent`, which doesn't reap orphans.** dockerd and the bootstrap start under a
-  small Python subreaper that reaps theirs; processes started outside them still leave zombies.
+- **PID 1 is Modal's `runch-agent`, which doesn't reap orphans.** dockerd and the bootstrap start under
+  `tini -s`, which spawn copies into each orb from the provider's image (Debian's `tini-static`) and
+  which reaps their orphans. Processes started outside them, such as a bootstrap a resume replaces, still
+  leave zombies.
 - **Modal rewrites `/etc/hosts`** on every memory restore and disk boot. Each disk save keeps a copy in
   `/var/lib/amp-orbs/hosts`, and spawn adds back its missing lines, such as Amp's portal hairpin.
 - **No access to private networks**: orbs reach public addresses only, and Modal drops private and

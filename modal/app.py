@@ -37,7 +37,7 @@ MAINTAIN_EVERY = 15 * 60
 app = modal.App(f"amp-orbs-{NAME}")
 image = (
     modal.Image.debian_slim(python_version="3.13")
-    .apt_install("curl", "ca-certificates")
+    .apt_install("curl", "ca-certificates", "tini")  # dispatch.py copies /usr/bin/tini-static into orbs
     .pip_install("modal==1.7.0")
     # amp orb provider keeps amp up to date itself.
     .run_commands("curl -fsSL https://ampcode.com/install.sh | bash")
