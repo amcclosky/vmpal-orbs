@@ -22,6 +22,8 @@ Mapping onto Modal, all in app amp-orbs-<provider> of the current Modal environm
   ORB_TYPE         -> CPU cores and memory from modal/orb-types: the type is the limit, half of it the
                       request. A spawn past MAX_RUNNING_ORBS running orbs fails with exit 3.
   delete           -> terminate, delete the orb's images and its record
+  base image       -> base.json: Amp's image pinned by digest, since Modal keeps its first pull of a tag.
+                      maintain pins a new one when Amp changes the orb runtime or the old one is 90 days old
 
 Modal sandboxes run no systemd: spawn points Docker at the cgroupfs driver and starts the bootstrap
 itself, detached and as `user`. What the provider can't fix fails the job with
@@ -30,13 +32,16 @@ itself, detached and as `user`. What the provider can't fix fails the job with
 import contextlib
 import fcntl
 import functools
+import hashlib
 import io
 import json
 import os
 import re
 import sys
+import tarfile
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 # Modal workspaces made before 2025 default to image builder 2023.12, which the current SDK refuses.
@@ -50,6 +55,11 @@ NAME = os.environ.get("ORBS_PROVIDER", "")
 ORB_TYPES = Path(os.environ.get("ORBS_TYPES", HERE / "orb-types"))
 DEFAULT_TYPE = "medium"
 DEFAULT_IMAGE = "us-central1-docker.pkg.dev/amp-prod-0/amp-orb/amp-orb:latest"
+# Modal keeps its first pull of a tag, so fresh orbs boot from DEFAULT_IMAGE as maintain pinned it by digest
+# (base.json), checked this often. It pins a newer one when Amp changes the orb runtime (not the amp binary,
+# which the orb updates as it starts) or when the pinned one is BASE_MAX_AGE old.
+BASE_CHECK_EVERY = int(os.environ.get("ORBS_BASE_CHECK_EVERY", 6 * 3600))
+BASE_MAX_AGE = 90 * 24 * 3600
 # Running orbs this provider allows at once: a cost cap, as this Mac's CPU and memory limit is for vmpal-mini.
 MAX_RUNNING_ORBS = int(os.environ.get("MAX_RUNNING_ORBS", "10"))
 # Project snapshots each provider keeps, least recently used first out.
@@ -57,6 +67,8 @@ KEEP_SNAPSHOTS = int(os.environ.get("KEEP_SNAPSHOTS", "25"))
 SANDBOX_TIMEOUT = 24 * 3600  # Modal's maximum
 MEMORY_SNAPSHOT_LIFE = 7 * 24 * 3600  # from the first snapshot in a chain; re-snapshots inherit it
 MEMORY_SNAPSHOT_MARGIN = 3600  # restore only with this much left, so the restored orb can pause again
+# A replaced base image is deleted once no memory snapshot can need it; images made from it keep working.
+BASE_KEEP_REPLACED = MEMORY_SNAPSHOT_LIFE + 24 * 3600
 # What spawn starts in the orb. modal/verify.py replaces it, since its fake token can't connect.
 BOOTSTRAP = os.environ.get("ORBS_BOOTSTRAP", "amp orb bootstrap")
 # A sandbox ends at Modal's 24-hour limit: maintain moves an orb running this long into a new one.
@@ -271,7 +283,12 @@ echo SCRUBBED
 
 
 def base_image():
-    return modal.Image.from_registry(os.environ.get("ORB_IMAGE") or DEFAULT_IMAGE)
+    """(image, its name): DEFAULT_IMAGE as maintain pinned it, or ORB_IMAGE when that names another image."""
+    ref = os.environ.get("ORB_IMAGE") or DEFAULT_IMAGE
+    pinned = (read("base.json") or {}).get("current") if ref == DEFAULT_IMAGE else None
+    if pinned:
+        return modal.Image.from_id(pinned["image"]), pinned["ref"]
+    return modal.Image.from_registry(ref), ref
 
 
 def running_count():
@@ -412,8 +429,9 @@ def boot_from_disk(rec, spec):
             except NotFoundError:
                 log(f"project snapshot {os.environ['ORB_SNAPSHOT_ID']}'s image is gone; dropping it from the pool, and Amp runs .agents/setup again")
                 remove(pool_path(os.environ["ORB_SNAPSHOT_ID"]))
-    sb, made = create(base_image(), spec)
-    log(f"created from {os.environ.get('ORB_IMAGE') or DEFAULT_IMAGE}")
+    image, ref = base_image()
+    sb, made = create(image, spec)
+    log(f"created from {ref}")
     return sb, made, new_chain(rec, None)
 
 
@@ -514,6 +532,81 @@ def prune_snapshots():
         remove(e.path)
 
 
+MANIFESTS = ", ".join(["application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
+                       "application/vnd.docker.distribution.manifest.list.v2+json",
+                       "application/vnd.docker.distribution.manifest.v2+json"])
+
+
+def amp_image(known_layers):
+    """DEFAULT_IMAGE now, for linux/amd64: (name@digest, a hash of its orb runtime, {layer digest: contents}).
+
+    The runtime is its build steps and ENV, but not the step that adds the amp binary, and what its COPY
+    layers hold, file by file: Amp's builders stamp new timestamps, so the same files come in layers of new
+    digests several times a day (as golden/fetch-upstream.py found for vmpal-mini). known_layers saves
+    downloading a layer seen before."""
+    host, _, path = DEFAULT_IMAGE.partition("/")
+    repo, _, tag = path.rpartition(":")
+    headers = {}
+    with contextlib.suppress(Exception):  # the registry also answers without a token
+        url = f"https://{host}/v2/token?scope=repository:{repo}:pull&service={host}"
+        headers["Authorization"] = "Bearer " + json.load(urllib.request.urlopen(url, timeout=30))["token"]
+
+    def get(what, accept=None):
+        req = urllib.request.Request(f"https://{host}/v2/{repo}/{what}", headers=headers | ({"Accept": accept} if accept else {}))
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return r.read(), r.headers.get("Docker-Content-Digest")
+
+    body, digest = get(f"manifests/{tag}", MANIFESTS)
+    m = json.loads(body)
+    if "manifests" in m:
+        digest = next(d["digest"] for d in m["manifests"] if d.get("platform", {}).get("architecture") == "amd64" and d["platform"].get("os") == "linux")
+        m = json.loads(get(f"manifests/{digest}", MANIFESTS)[0])
+    config = json.loads(get(f"blobs/{m['config']['digest']}")[0])
+    steps = [h.get("created_by", "") for h in config["history"]]
+    layer_steps = [h.get("created_by", "") for h in config["history"] if not h.get("empty_layer")]
+    layers = {}
+    for step, layer in zip(layer_steps, m["layers"]):
+        if step.startswith("COPY"):
+            d = layer["digest"]
+            layers[d] = known_layers.get(d) or layer_contents(get(f"blobs/{d}")[0])
+    build = [s for s in steps if not re.match(r"ADD .*/\.amp/bin/amp\b", s)] + (config.get("config", {}).get("Env") or [])
+    runtime = hashlib.sha256(json.dumps([build, sorted(layers.values())]).encode()).hexdigest()
+    return f"{host}/{repo}@{digest}", runtime, layers
+
+
+def layer_contents(data):
+    """A hash of each entry's name, type, mode, owner, size, link and file contents; not its timestamps."""
+    t, entries = tarfile.open(fileobj=io.BytesIO(data), mode="r:*"), []
+    for e in t.getmembers():
+        h = hashlib.sha256(t.extractfile(e).read()).hexdigest() if e.isfile() else ""
+        entries.append([e.name, e.type.decode(), e.mode, e.uid, e.gid, e.size, e.linkname, h])
+    return hashlib.sha256(json.dumps(sorted(entries)).encode()).hexdigest()
+
+
+def maintain_base():
+    """Pin DEFAULT_IMAGE anew when Amp changed its orb runtime or the pinned one is BASE_MAX_AGE old, and
+    delete replaced ones once no memory snapshot can need them. Orbs keep their disks and project snapshots."""
+    with lock(".base", 0, "base image"):
+        state, now = read("base.json") or {}, time.time()
+        if now - state.get("checked", 0) < BASE_CHECK_EVERY:
+            return
+        current, replaced = state.get("current"), state.get("replaced", [])
+        ref, runtime, layers = amp_image(state.get("layers", {}))
+        why = ("none is pinned yet" if not current else
+               "Amp changed its orb runtime" if runtime != current["runtime"] else
+               f"the pinned one is {BASE_MAX_AGE // 86400} days old" if now - current["pinned"] > BASE_MAX_AGE else None)
+        if why and ref != (current or {}).get("ref"):
+            log(f"pinning {ref} as the base image of new orbs, since {why}; Modal pulls it now, not at a spawn")
+            image = modal.Image.from_registry(ref).build(app())
+            replaced += [dict(current, replaced=now)] if current else []
+            current = {"ref": ref, "image": image.object_id, "runtime": runtime, "pinned": now}
+        for old in [r for r in replaced if now - r["replaced"] > BASE_KEEP_REPLACED]:
+            log(f"deleting replaced base image {old['ref']}: no memory snapshot can need it now")
+            delete_image(old["image"])
+            replaced.remove(old)
+        write("base.json", {"current": current, "replaced": replaced, "checked": now, "layers": layers})
+
+
 def do_delete():
     rec = read(orb_path(ORB_ID))
     sb = running(ORB_ID)
@@ -548,6 +641,12 @@ def do_maintain():
             pass
         except Exception as e:
             log(f"warning: maintaining {orb} failed: {type(e).__name__}: {e}")
+    try:
+        maintain_base()
+    except Fail:
+        pass
+    except Exception as e:
+        log(f"warning: checking Amp's orb image failed; the next maintain pass tries again: {type(e).__name__}: {e}")
 
 
 def maintain_orb(orb, sb):

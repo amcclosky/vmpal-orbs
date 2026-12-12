@@ -18,15 +18,16 @@ The design, and the spikes behind it, are in the [Modal orb provider proposal](h
 
 Per provider, in its Modal environment: the app `amp-orbs-<name>`, the Secret `amp-orbs-<name>-token`
 (key `AMP_ORB_PROVIDER_TOKEN`), the Volume `amp-orbs-<name>-state` (one JSON record per orb and per
-project snapshot), and the Dict `amp-orbs-<name>-provider` (the running provider call). Two providers
-share nothing.
+project snapshot, and `base.json`), and the Dict `amp-orbs-<name>-provider` (the running provider call).
+Give each provider its own Modal environment: two providers that pin the same Amp image in one
+environment may get one Modal image, which either could delete.
 
 ### Amp's jobs, as Modal calls
 
 | Amp | modal/dispatch.py |
 |---|---|
 | Orb `ORB_ID` | While it runs, a sandbox named `ORB_ID`, with memory snapshots enabled |
-| `spawn`, new | A sandbox from the project snapshot if the pool has it, else from `ORB_IMAGE`; then start Docker and the bootstrap |
+| `spawn`, new | A sandbox from the project snapshot if the pool has it, else from Amp's image as pinned (below); then start Docker and the bootstrap |
 | `spawn`, paused | Restore its memory snapshot while it has an hour left, else boot its newest disk image; then restart the bootstrap |
 | `pause` | A filesystem snapshot (the disk, kept until delete), then a memory snapshot, which ends the sandbox |
 | `pause` with `ORB_SNAPSHOT_ID` | Also boots the new disk in a second sandbox, scrubs the thread's credentials, and saves that as the project snapshot; the pool keeps 25 (`KEEP_SNAPSHOTS`) |
@@ -36,6 +37,21 @@ share nothing.
 Modal sandboxes don't run systemd, so spawn does what the image's units would: it points Docker at
 the cgroupfs driver, starts `dockerd` with its socket open to `user` (as on vmpal-mini), and starts
 `amp orb bootstrap` detached, as `user`, with `ORB_TOKEN` and `AMP_URL` in its environment only.
+
+### Amp's image, pinned by digest
+
+Modal pulls an image tag once and keeps that copy, so `amp-orb:latest` would stay at its first pull.
+Every 6 hours the maintenance pass reads Amp's image from its registry and pins a new digest in
+`base.json`, and Modal pulls it then rather than at a spawn, when either:
+
+- **Amp changed the orb runtime**: a build step, the ENV, or the files of a `COPY` layer (the
+  Desktop stack, helper scripts, git). Not the `amp` binary, which changes with every release and
+  which an orb updates as it starts. Amp's builders stamp new timestamps, so the same files arrive in
+  new layer digests several times a day; the check compares the files, as `golden/fetch-upstream.py` does.
+- **The pinned image is 90 days old**, which also picks up Debian's updates.
+
+A replaced image is deleted 8 days later, once no memory snapshot can need it. Disks and project
+snapshots made from it keep working. A spawn with an `ORB_IMAGE` other than Amp's uses that image as is.
 
 ### When something goes wrong
 

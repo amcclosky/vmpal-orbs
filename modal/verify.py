@@ -82,10 +82,48 @@ has_file = "test \"$(cat /home/user/marker)\" = kept"
 has_hairpin = "[ $(grep -c -e '^127.77.0.1.verify-portal.example$' -e '^# amp-orb-portal-hairpin end$' /etc/hosts) = 2 ]"
 
 
+def base_maintain(**base):
+    """Sets base.json's current entry (fields to change), then runs a maintain pass that checks it."""
+    state = dispatch.read("base.json")
+    state.update(checked=0, current=dict(state["current"], **base))
+    dispatch.write("base.json", state)
+    run("maintain", orb="maintain")
+    return dispatch.read("base.json")
+
+
+def case_base():
+    dispatch.remove("base.json")
+    run("maintain", orb="maintain", ORBS_BASE_CHECK_EVERY=0)
+    real = dispatch.read("base.json") or {}
+    cur = real.get("current") or {}
+    check("exit 0, Amp's image pinned by digest", rc == 0 and logs("none is pinned yet") and "@sha256:" in cur.get("ref", ""))
+    run("maintain", orb="maintain")
+    check("within 6 hours a pass doesn't check again", dispatch.read("base.json")["checked"] == real["checked"])
+    # A stand-in for an older pin: a small image of its own, since replaced images get deleted.
+    stand_in = modal.Image.from_registry("alpine:3.20").build(dispatch.app()).object_id
+    now = time.time()
+    st = base_maintain(ref="stand-in", image=stand_in, pinned=now - 91 * 86400)
+    check("a 91-day-old pin is replaced, though the runtime is the same",
+          logs("90 days old") and st["current"]["image"] == cur["image"] and st["replaced"][0]["image"] == stand_in)
+    st = base_maintain(ref="stand-in-2", image=stand_in, runtime="older")
+    check("a pin of an older runtime is replaced", logs("Amp changed its orb runtime") and st["current"]["ref"] == cur["ref"])
+    st["replaced"] = [dict(r, replaced=now - 9 * 86400) for r in st["replaced"]]
+    dispatch.write("base.json", st)
+    st = base_maintain()
+    try:  # Modal can't look an image up; a deleted one fails a sandbox's first command
+        sb = modal.Sandbox.create("sleep", "60", app=dispatch.app(), image=modal.Image.from_id(stand_in), timeout=60)
+        sb.exec("true").wait()
+        sb.terminate()
+        gone = False
+    except modal.exception.NotFoundError:
+        gone = True
+    check("replaced images are deleted after 8 days", logs("deleting replaced base image") and st["replaced"] == [] and gone)
+
+
 def case_fresh_spawn():
     run("spawn")
     check("exit 0", rc == 0)
-    check("created from the base image", logs("created from"))
+    check("created from the pinned base image", logs("created from") and logs("@sha256:"))
     check("bootstrap runs as user", in_orb("pgrep -u user -fx 'sleep infinity' >/dev/null")[0] == 0)
     check("hostname is the orb's", in_orb("hostname")[1] == ORB)
     check("/run/lock exists and sudo resolves the hostname",
@@ -255,7 +293,7 @@ def case_delete():
     check("again: already gone", rc == 0 and logs("already gone"))
 
 
-CASES = ["fresh_spawn", "idempotent", "pause", "resume_memory", "unknown_type", "capacity", "maintain", "crash",
+CASES = ["base", "fresh_spawn", "idempotent", "pause", "resume_memory", "unknown_type", "capacity", "maintain", "crash",
          "resume_after_disk_boot",
          "snapshot_pause", "snapshot_spawn", "missing_snapshot", "memory_expired", "disk_gone", "orphan", "rotate",
          "prune", "delete"]
