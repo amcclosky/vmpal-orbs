@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verifies modal/dispatch.py's orb lifecycle and failure handling on Modal, in an app of its own.
 
-  MODAL_ENVIRONMENT=dev-sandbox python modal/verify.py [case...]    cases: see CASES; none runs them all
+  MODAL_ENVIRONMENT=<verify-env> python modal/verify.py [case...]    cases: see CASES; none runs them all
 
 Runs dispatch.py as amp orb provider would, as provider "verify" (app morbs-verify, Volume
 morbs-verify-state), with a fake token and `sleep infinity` as the bootstrap, since a fake token
