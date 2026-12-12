@@ -62,9 +62,11 @@ The runner comes back when its VM starts, and nothing starts the VM after this M
   limit first, so live orbs keep their room.
 - **Have VMPal start it at login**: `vmpal set vmpal-mac-runner --start-at-login on` (or the VM's
   settings in VMPal). VMPal starts it in the background when you log in to this Mac, without the
-  capacity check: orbs that resume afterwards find 4 CPUs and 8 GB taken. This Mac has to log in by
-  itself too (System Settings > Users & Groups > Automatically log in as), since VMPal runs in
-  your session. `--start-at-login off` undoes it.
+  capacity check: orbs that resume afterwards find 4 CPUs and 8 GB taken. VMPal runs in your
+  session, so this only starts the VM unattended if this Mac logs in by itself (System Settings >
+  Users & Groups > Automatically log in as), and macOS allows that only with FileVault off. This
+  Mac has FileVault on and no automatic login, so it waits for someone to log in after a restart,
+  as the providers and netproxy do. `--start-at-login off` undoes it.
 
 Inside the VM nothing else is needed: the account signs in at boot and launchd starts the runner,
 with the sign-in it already has.

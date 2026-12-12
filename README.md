@@ -167,6 +167,9 @@ delete its plist in `~/Library/LaunchAgents` and its token.
 ## Known gaps
 
 - **One Mac, no failover.** Project snapshots live only here.
+- **Nothing runs after this Mac restarts until someone logs in.** netproxy and the providers are
+  LaunchAgents in the user's session (`RunAtLoad`, `KeepAlive`), and this Mac has FileVault on, so
+  it waits at the unlock screen and can't log in by itself. A login starts them again.
 - **A snapshot pause loses that orb's memory.** VMPal clones only a shut-down VM. Only the pause that
   saves a project snapshot pays this; Amp then runs `.agents/resume`.
 - **The golden is Debian 13 with Amp's image's pieces**, where Amp's image is Debian 12. Amp's smoke
