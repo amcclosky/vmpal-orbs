@@ -74,9 +74,12 @@ def in_orb(cmd, orb=ORB):
     return dispatch.sh(s, cmd, timeout=120)
 
 
-MARKERS = "setsid sleep 4242 </dev/null >/dev/null 2>&1 & echo kept > /home/user/marker"
+# The last line stands in for the block Amp's orb agent adds to /etc/hosts for its portal hairpin.
+MARKERS = ("setsid sleep 4242 </dev/null >/dev/null 2>&1 & echo kept > /home/user/marker; "
+           "grep -q verify-portal /etc/hosts || printf '# amp-orb-portal-hairpin\\n127.77.0.1 verify-portal.example\\n' >>/etc/hosts")
 has_process = "pgrep -f '[s]leep 4242' >/dev/null"  # [s]: not this shell's own command line
 has_file = "test \"$(cat /home/user/marker)\" = kept"
+has_hairpin = "[ $(grep -c '^127.77.0.1 verify-portal.example$' /etc/hosts) = 1 ]"
 
 
 def case_fresh_spawn():
@@ -118,6 +121,7 @@ def case_resume_memory():
     check("the marker process survived", in_orb(has_process)[0] == 0)
     check("the marker file survived", in_orb(has_file)[0] == 0)
     check("the bootstrap restarted", in_orb("[ $(pgrep -u user -fxc 'sleep infinity') -ge 1 ]")[0] == 0)
+    check("/etc/hosts keeps Amp's portal hairpin, once", in_orb(has_hairpin)[0] == 0)
     check("the memory snapshot is used up", record().get("memory") is None and record().get("chain_start"))
 
 
@@ -149,6 +153,7 @@ def case_crash():
     check("exit 0, booted from its newest disk", rc == 0 and logs("booted from its saved disk"))
     check("the newest file is there", in_orb("cat /home/user/late")[1] == "after-checkpoint")
     check("processes are gone (no memory after a crash)", in_orb(has_process)[0] != 0)
+    check("/etc/hosts keeps Amp's portal hairpin, once", in_orb(has_hairpin)[0] == 0)
     in_orb(MARKERS)
 
 
@@ -179,6 +184,7 @@ def case_snapshot_spawn():
     check("the source thread's credentials were scrubbed",
           in_orb(f"! grep -qr {SECRET} /home/user/.config/amp /home/user/.amp-bootstrap.log", ORB2)[0] == 0)
     check("SSH host keys were made afresh", in_orb("test -f /etc/ssh/ssh_host_ed25519_key", ORB2)[0] == 0)
+    check("the source orb's /etc/hosts lines stayed behind", in_orb(f"! grep -q -e verify-portal -e '[[:space:]]{ORB}$' /etc/hosts", ORB2)[0] == 0)
 
 
 def case_missing_snapshot():
@@ -225,6 +231,7 @@ def case_rotate():
     after = sb()
     check("a new sandbox", after is not None and after.object_id != before)
     check("its processes moved with it", in_orb(has_process)[0] == 0)
+    check("/etc/hosts keeps Amp's portal hairpin, once", in_orb(has_hairpin)[0] == 0)
     check("the record follows it", record().get("sandbox") == after.object_id and record().get("state") == "running")
 
 

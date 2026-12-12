@@ -103,8 +103,11 @@ orbs on Hobby, Individual and Teams plans.
 
 - **Memory snapshots are an alpha Modal feature**, and Modal's docs say the VM runtime doesn't support
   them; they worked in every test here. If Modal withdraws them, pauses keep the disk only.
-- **Not yet tested with a real token**: the bootstrap's connection, portals, Terminal, the Desktop,
-  whether Amp's connection comes back after a memory restore, and the 23-hour move.
+- **Tested with a real thread on AlmostProd**: the bootstrap's connection, Docker, portals, the Desktop,
+  and a pause and memory resume in which processes, a running service and its portal survived. Not yet:
+  Terminal, a project snapshot from a real `.agents/setup`, and the 23-hour move outside the verifier.
+- **Modal rewrites `/etc/hosts`** on every memory restore and disk boot. Each disk save keeps a copy in
+  `/var/lib/amp-orbs/hosts`, and spawn adds back its missing lines, such as Amp's portal hairpin.
 - **No access to private networks**: orbs reach public addresses only, and Modal drops private and
   metadata addresses silently, so a blocked connection waits for its timeout.
 - **Leaks**: memory snapshots can't be deleted (they expire after 7 days), and a disk snapshot taken

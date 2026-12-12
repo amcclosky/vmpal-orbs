@@ -200,6 +200,15 @@ hostname "$ORB_ID" 2>/dev/null || true
 # Modal's /run is a bare tmpfs: no /run/lock (Amp's Desktop setup locks there), and /etc/hosts doesn't
 # name the orb, so sudo warns on every call.
 install -d -m 1777 /run/lock
+# Modal rewrites /etc/hosts when it restores memory or boots a disk, which drops what Amp's orb agent added
+# (its portal hairpin). Add back the saved lines whose names Modal's file doesn't already have.
+if [ -f /var/lib/amp-orbs/hosts ]; then
+  add=$(awk 'NR == FNR { seen[$0] = 1; if ($1 !~ /^#/) for (i = 2; i <= NF; i++) name[$i] = 1; next }
+             NF == 0 || seen[$0] { next }
+             $1 !~ /^#/ { for (i = 2; i <= NF; i++) if (name[$i]) next }
+             { print }' /etc/hosts /var/lib/amp-orbs/hosts)
+  [ -z "$add" ] || printf '%s\n' "$add" >>/etc/hosts
+fi
 grep -q "[[:space:]]$ORB_ID\$" /etc/hosts 2>/dev/null || echo "127.0.1.1 $ORB_ID" >>/etc/hosts
 [ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null 2>&1 || true
 if [ -f /etc/docker/daemon.json ] && grep -q systemd /etc/docker/daemon.json; then
@@ -234,7 +243,7 @@ set -e
 for f in /home/user/.config/amp/headless-bootstrap.env /home/user/.config/amp/headless.env; do
   [ ! -f "$f" ] || : >"$f"
 done
-rm -f /run/amp-headless-env.applied.sha256 /home/user/.amp-bootstrap.log
+rm -f /run/amp-headless-env.applied.sha256 /home/user/.amp-bootstrap.log /var/lib/amp-orbs/hosts
 rm -f /etc/ssh/ssh_host_* /var/lib/docker/engine-id
 sync
 echo SCRUBBED
@@ -398,6 +407,8 @@ def new_chain(rec, boot):
 
 def save_disk(orb_id, sb, rec, timeout):
     """Save the running orb's disk as its newest image and record it; the old one goes to trash."""
+    with contextlib.suppress(Exception):  # PREPARE adds these lines back after Modal rewrites the file
+        sh(sb, "install -d /var/lib/amp-orbs && cp /etc/hosts /var/lib/amp-orbs/hosts", timeout=20)
     image_id = sb.snapshot_filesystem(timeout=timeout, ttl=None).object_id
     old = rec.get("disk")
     trash = rec.get("trash", []) + ([old] if old and old != rec.get("boot") else [])
@@ -548,6 +559,9 @@ def maintain_orb(orb, sb):
         # It stays paused with its memory; Amp sees the orb disconnect, and its next spawn tries again.
         log(f"warning: {orb} didn't restore into a new sandbox, so it stays paused with its memory and disk: {e}")
         return
+    code, out = sh(new, PREPARE, env={"ORB_ID": orb}, timeout=60)
+    if code:
+        log(f"warning: preparing {orb} after the move failed: {out[-300:]}")
     write(orb_path(orb), dict(rec, state="running", sandbox=new.object_id, memory=None, started=time.time()))
 
 
