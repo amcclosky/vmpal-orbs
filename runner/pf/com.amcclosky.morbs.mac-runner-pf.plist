@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.amcclosky.vmpal-orbs.mac-runner-pf</string>
+	<string>com.amcclosky.morbs.mac-runner-pf</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/bin/sh</string>
-		<string>/usr/local/libexec/vmpal-orbs/mac-runner-pf.sh</string>
+		<string>/usr/local/libexec/morbs/mac-runner-pf.sh</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

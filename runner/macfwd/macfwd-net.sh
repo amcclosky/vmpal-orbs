@@ -1,8 +1,8 @@
 #!/bin/sh
-# The macOS guest's end of vmpal-netproxy, run as root at boot by com.vmpal-orbs.macfwd.
+# The macOS guest's end of morbs-netproxy, run as root at boot by com.morbs.macfwd.
 #
 # macOS has no tap device, so the guest gets a fake Ethernet pair: the system uses feth0, and macfwd
-# moves feth1's frames to vsock port 1024, which VMPal joins to vmpal-netproxy on the Mac.
+# moves feth1's frames to vsock port 1024, which VMPal joins to morbs-netproxy on the Mac.
 #
 # The address is static. netproxy gives every guest 192.168.127.2 (gateway and DNS 192.168.127.1)
 # for its pinned MAC, but macOS's DHCP client sometimes asked with feth's default MAC
@@ -24,10 +24,10 @@ d.add Addresses * 192.168.127.2
 d.add SubnetMasks * 255.255.255.0
 d.add Router 192.168.127.1
 d.add InterfaceName feth0
-set State:/Network/Service/vmpal-orbs-macfwd/IPv4
+set State:/Network/Service/morbs-macfwd/IPv4
 d.init
 d.add ServerAddresses * 192.168.127.1
-set State:/Network/Service/vmpal-orbs-macfwd/DNS
+set State:/Network/Service/morbs-macfwd/DNS
 EOF
 route -n add default 192.168.127.1 >/dev/null 2>&1
 exec /usr/local/libexec/macfwd

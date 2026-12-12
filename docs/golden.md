@@ -56,7 +56,7 @@ a1.medium orbs ([hosted-comparison.md](hosted-comparison.md)), and checked on re
 | `ansible/files/shrink-root-*` | in the VM | The initramfs hook and script that shrink root at one boot (tag `disk`). |
 | `ansible/files/net/` | in the VM | gvforwarder's unit, tap0's DHCP and the wait-online drop-in (tag `net`, [network.md](network.md)). |
 | `ansible/files/seal-identity` | in the VM | Installed as `/usr/local/sbin/seal-identity`: removes credentials and machine identity before a clone. |
-| `build.sh` | Mac | Creates or starts the VM with VMPal's network on, copies the recipe and `netproxy/bin/gvforwarder` in, installs `ansible-core`, runs the playbook, restarts the VM once for the root shrink, removes Ansible, seals, shuts down, and switches VMPal's network off with the vsock forward to vmpal-netproxy. |
+| `build.sh` | Mac | Creates or starts the VM with VMPal's network on, copies the recipe and `netproxy/bin/gvforwarder` in, installs `ansible-core`, runs the playbook, restarts the VM once for the root shrink, removes Ansible, seals, shuts down, and switches VMPal's network off with the vsock forward to morbs-netproxy. |
 
 ## Where the definition comes from
 
@@ -117,7 +117,7 @@ golden/build.sh orb-golden-<date> --create     # new VM: 64 GB disk limit, 4 CPU
 A full build takes about 13 minutes: 6 to install VMPal OS, 6 for the playbook, and one restart of
 about 20 s for the root shrink.
 
-vmpal-netproxy must be running (`launchd/install.sh`) for a VM built this way to reach anything.
+morbs-netproxy must be running (`launchd/install.sh`) for a VM built this way to reach anything.
 
 ## Test a golden on real threads
 

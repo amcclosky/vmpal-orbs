@@ -4,7 +4,7 @@ Decisions that shaped morbs (originally `vmpal-mini`), newest first. Git history
 
 ## 2026-12-10
 
-- **The orbs' network moved to `vmpal-netproxy`** ([network.md](network.md)). Before, orbs used VMPal's
+- **The orbs' network moved to `morbs-netproxy`** ([network.md](network.md)). Before, orbs used VMPal's
   shared NAT and could reach the host Mac and the LAN. `pf` rules on the Mac were proposed and rejected in
   favour of a filtering proxy over vsock. A prototype on one VM ran bootstrap, git, npm, pip, apt,
   Docker, the Desktop with Chromium, and a portal, and every private range was refused. The production

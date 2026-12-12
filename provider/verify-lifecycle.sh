@@ -23,8 +23,8 @@ OTHER_PREFIX=orb-snap.vmpal-verify-  # another provider's pool, as providers.sh 
 SNAP_ID=snap
 SNAP=$SNAP_PREFIX$SNAP_ID
 VMDIR="$HOME/Library/Application Support/VMPal/Virtual Machines"
-LINEAGE="${VMPAL_ORBS_CONF:-$HOME/.config/vmpal-orbs}/lineage"
-SNAPSHOTS_LOCK="${VMPAL_ORBS_CONF:-$HOME/.config/vmpal-orbs}/locks/.snapshots.lock"
+LINEAGE="${MORBS_CONF:-$HOME/.config/morbs}/lineage"
+SNAPSHOTS_LOCK="${MORBS_CONF:-$HOME/.config/morbs}/locks/.snapshots.lock"
 TMP=$(mktemp -d)
 CASES=(fresh_spawn suspend_resume idempotent damaged_session lost_network suspend_fails
        gpu_suspend snapshot_no_room snapshot_pause snapshot_spawn snapshot_lock stale_snapshot missing_golden
@@ -67,7 +67,7 @@ chmod +x "$TMP/vmpal" "$TMP/bin/launchctl"
 dispatch() {
   local op=$1; shift
   out=$(env ORB_OPERATION="$op" ORB_ID="$VM" ORB_TOKEN=verify-fake-token AMP_URL=http://192.0.2.1 \
-        DEFAULT_GOLDEN="$GOLDEN" SNAP_PREFIX="$SNAP_PREFIX" VMPAL="$TMP/vmpal" VMPAL_ORBS_LOGS="$TMP/logs" "$@" "$HERE/dispatch.sh" 2>&1)
+        DEFAULT_GOLDEN="$GOLDEN" SNAP_PREFIX="$SNAP_PREFIX" VMPAL="$TMP/vmpal" MORBS_LOGS="$TMP/logs" "$@" "$HERE/dispatch.sh" 2>&1)
   rc=$?
   printf '%s\n' "$out" | sed 's/^/      /'
 }
@@ -334,9 +334,9 @@ netproxy_down() {
   remove "$VM"
   dispatch spawn FAIL_CMD=exec PATH="$TMP/bin:$PATH"
   check "spawn with netproxy down fails" exits 1
-  check "it says how to start netproxy" logs "error: the orb has no network: vmpal-netproxy isn't running. Start it"
+  check "it says how to start netproxy" logs "error: the orb has no network: morbs-netproxy isn't running. Start it"
   check "no orb was left behind" is absent
-  check "the real netproxy still runs" eval 'launchctl print "gui/$(id -u)/com.amcclosky.vmpal-orbs.netproxy" | grep -q "state = running"'
+  check "the real netproxy still runs" eval 'launchctl print "gui/$(id -u)/com.amcclosky.morbs.netproxy" | grep -q "state = running"'
 }
 
 # A golden that isn't shut down can't be cloned. A running test orb stands in for the golden.

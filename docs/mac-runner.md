@@ -40,7 +40,7 @@ runner/mac-runner.sh delete [<name>]   # delete the VM, and its Amp sign-in with
    all running VMs together stay within the host Mac's capacity limits (`MAX_ORB_CPUS` default 12,
    `MAX_ORB_MEMORY_GB` default 24), so live orbs keep room.
 3. Runs `runner/guest/setup-runner.sh` in the VM: names the VM after the runner, makes `~/code`,
-   and writes the LaunchAgent `com.vmpal-orbs.amp-runner`, which runs `amp --no-tui --runner-id
+   and writes the LaunchAgent `com.morbs.amp-runner`, which runs `amp --no-tui --runner-id
    <name> --discover-dirs --remote-control-portals --desktop --remote-control-terminal --amp-env
    --share` in `~/code` and restarts it if it exits (see [Thread tabs, Secrets and sharing](#thread-tabs-secrets-and-sharing)). It is a launchd job because
    `vmpal exec` ends the processes it starts.
@@ -66,7 +66,7 @@ The runner's flags ([Amp's runner docs](https://ampcode.com/docs/cli/runners)) g
 - **Sharing** (`--share`): the runner is shared with the workspace of the account it is signed in
   to (`amp account list` in the VM shows the account).
   Members see it under Shared Runners, and their threads run as the VM's account, with its
-  sign-ins. To run a personal-only runner, remove `--share` from `runner/guest/com.vmpal-orbs.amp-runner.plist`
+  sign-ins. To run a personal-only runner, remove `--share` from `runner/guest/com.morbs.amp-runner.plist`
   and run `runner/mac-runner.sh setup [<name>]`.
 
 `setup` rewrites the LaunchAgent from `runner/guest` and restarts the runner with the new flags,
@@ -150,7 +150,7 @@ the golden when you next update it.
 `xcode` installs Xcode and an iOS Simulator runtime in a VM, taking both from the host Mac, so no Apple
 ID is needed: it packs `/Applications/Xcode.app` (`XCODE_APP`) with `ditto`, downloads the iOS
 runtime that Xcode pairs with (`xcodebuild -downloadPlatform iOS -exportPath`, cached in
-`~/Library/Caches/vmpal-orbs/xcode/<Xcode build>/`, about 8 GB; it installs on the host Mac too),
+`~/Library/Caches/morbs/xcode/<Xcode build>/`, about 8 GB; it installs on the host Mac too),
 copies both in, and runs `runner/guest/install-xcode.sh` there: it selects the Xcode, accepts its
 licence, runs `-runFirstLaunch`, and imports the runtime. Running it again skips what's there.
 
@@ -163,7 +163,7 @@ build`, then `xcrun simctl boot`, `install`, and `launch`.
 `runner/build-golden.sh <name>` builds it from scratch in about 20 minutes, mostly copying Xcode:
 
 1. Fetches the newest restore image for virtual Macs from Apple's catalog into
-   `~/Library/Caches/vmpal-orbs/ipsw/` (about 25 GB; `IPSW=<path>` uses one you have). VMPal's own
+   `~/Library/Caches/morbs/ipsw/` (about 25 GB; `IPSW=<path>` uses one you have). VMPal's own
    `create download:macOS` failed with "The restore image catalog failed to load".
 2. `vmpal create` from it, 4 CPUs, 8 GB, a 128 GB disk limit, VMPal's shared network, no
    clipboard, drag and drop, or shared Downloads.
@@ -191,7 +191,7 @@ update a running one the same way, with no new sign-in.
 
 The runner VM is on VMPal's shared network, and **its threads reach the internet, the host Mac
 (192.168.64.1: SSH, Screen Sharing, DNS), the LAN, and Tailscale**, tested from a macOS guest.
-Linux orbs are kept off all of that by `vmpal-netproxy` ([network.md](network.md)); the runner isn't, by
+Linux orbs are kept off all of that by `morbs-netproxy` ([network.md](network.md)); the runner isn't, by
 choice for now. VMPal has no internet-only mode for full macOS VMs (only Agent OS VMs and Linux
 sandboxes have one), and `vmpal run --isolated` still uses the shared NAT.
 

@@ -1,8 +1,8 @@
-# The Mac orbs' network: `vmpal-netproxy`
+# The Mac orbs' network: `morbs-netproxy`
 
 Mac orbs in morbs reach public internet addresses and nothing else. They can't reach the host Mac, its LAN, Tailscale,
 cloud metadata, or each other. An orb VM has VMPal's network card switched off, and all of its traffic
-goes over vsock to `vmpal-netproxy`, a Go program on the host Mac that decides what each connection may
+goes over vsock to `morbs-netproxy`, a Go program on the host Mac that decides what each connection may
 reach.
 
 ## Why not VMPal's network with a firewall
@@ -15,15 +15,15 @@ is built into VMPal's per-VM process and isn't available to full VMs, and Agent 
 Docker.
 
 VMPal does offer `--network off` and `--vsock-forward <port>:<socket>:to-mac`, which joins a guest
-vsock port to a Unix socket on the host Mac. `vmpal-netproxy` is built on those two.
+vsock port to a Unix socket on the host Mac. `morbs-netproxy` is built on those two.
 
 ## How a packet leaves an orb
 
 ```
 orb VM (network off)                        host Mac
   app → tap0 (192.168.127.2)
-      → gvforwarder ── vsock port 1024 ──→  VMPal ──→ ~/.local/state/vmpal-orbs/net.sock
-                                                         → vmpal-netproxy: this orb's own gVisor stack
+      → gvforwarder ── vsock port 1024 ──→  VMPal ──→ ~/.local/state/morbs/net.sock
+                                                         → morbs-netproxy: this orb's own gVisor stack
                                                            → filter → dial from the Mac → internet
 ```
 
@@ -81,16 +81,19 @@ An independent review found the last four problems; all are fixed.
 
 ## Operate
 
-- launchd agent `com.amcclosky.vmpal-orbs.netproxy` (`launchd/netproxy.plist`, installed by
+- launchd agent `com.amcclosky.morbs.netproxy` (`launchd/netproxy.plist`, installed by
   `launchd/install.sh`), socket mode 0600 in a 0700 folder.
-- Log `~/Library/Logs/vmpal-orbs/netproxy.log`: one line per orb connect and disconnect, named by
+- VMs made before the project was renamed, `orb-golden-20261210b` and its clones and snapshots among
+  them, forward to `~/.local/state/vmpal-orbs/net.sock`. Keep `~/.local/state/vmpal-orbs` as a symlink to
+  `~/.local/state/morbs` until the last of them is gone.
+- Log `~/Library/Logs/morbs/netproxy.log`: one line per orb connect and disconnect, named by
   VM (`amp-01a25e54-…#3: connected`), and refused connections. `-log-allowed` logs every connection.
 - `netproxy/build.sh` runs the filter's tests and builds both ends. After a rebuild, `launchd/install.sh
   netproxy` doesn't restart an unchanged plist: use `launchctl kickstart -k
-  gui/$(id -u)/com.amcclosky.vmpal-orbs.netproxy`. Orbs lose their connections for a few seconds and
+  gui/$(id -u)/com.amcclosky.morbs.netproxy`. Orbs lose their connections for a few seconds and
   gvforwarder redials. Orbs cloned from a golden before `orb-golden-20261210b` lack `10-tap0.link` and
   stay offline until `systemctl restart gvforwarder` (a spawn does it), so restart netproxy only while
   none of them runs.
 - A VM made before the netproxy (VMPal's network on) still has VMPal's NAT. Move it with `vmpal set <vm>
-  --network off --vsock-forward 1024:$HOME/.local/state/vmpal-orbs/net.sock:to-mac` and the guest files
+  --network off --vsock-forward 1024:$HOME/.local/state/morbs/net.sock:to-mac` and the guest files
   from tag `net`.

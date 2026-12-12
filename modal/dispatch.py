@@ -8,9 +8,9 @@ Contract (https://ampcode.com/docs/orbs/self-hosted): one run per job, the job i
 Every operation is idempotent and holds a per-orb lock, and finishes well inside Amp's limits (5 min,
 10 min for a pause that saves a project snapshot).
 
-Mapping onto Modal, all in app amp-orbs-<provider> of the current Modal environment:
+Mapping onto Modal, all in app morbs-<provider> of the current Modal environment:
   orb              -> while it runs, a VM-runtime Sandbox named ORB_ID with memory snapshots enabled
-  record           -> orbs/<ORB_ID>.json on Volume amp-orbs-<provider>-state: the orb's newest disk image,
+  record           -> orbs/<ORB_ID>.json on Volume morbs-<provider>-state: the orb's newest disk image,
                       the image its sandbox booted from, its memory snapshot and when that snapshot's
                       chain began, and images to delete. A memory snapshot restores only while the image
                       its sandbox booted from exists, so that image is kept as long as the chain is.
@@ -75,14 +75,14 @@ TINI = os.environ.get("ORBS_TINI", "/usr/bin/tini-static")
 BOOTSTRAP = os.environ.get("ORBS_BOOTSTRAP", "amp orb bootstrap")
 # A sandbox ends at Modal's 24-hour limit: maintain moves an orb running this long into a new one.
 ROTATE_AFTER = int(os.environ.get("ORBS_ROTATE_AFTER", 23 * 3600))
-LOCK_DIR = Path(os.environ.get("ORBS_LOCKS", Path(tempfile.gettempdir()) / f"amp-orbs-{NAME}"))
+LOCK_DIR = Path(os.environ.get("ORBS_LOCKS", Path(tempfile.gettempdir()) / f"morbs-{NAME}"))
 
 OPERATION = os.environ.get("ORB_OPERATION", "")
 ORB_ID = os.environ.get("ORB_ID", "")
 
 
 def log(msg):
-    print(f"[amp-orbs {OPERATION or '?'} {ORB_ID or '?'}] {msg}", file=sys.stderr, flush=True)
+    print(f"[morbs {OPERATION or '?'} {ORB_ID or '?'}] {msg}", file=sys.stderr, flush=True)
 
 
 class Fail(Exception):
@@ -102,11 +102,11 @@ def app():
 
 @functools.cache
 def volume():
-    return modal.Volume.from_name(f"amp-orbs-{NAME}-state", create_if_missing=True)
+    return modal.Volume.from_name(f"morbs-{NAME}-state", create_if_missing=True)
 
 
 def app_name():
-    return f"amp-orbs-{NAME}"
+    return f"morbs-{NAME}"
 
 
 # Records: small JSON files on the provider's Volume, readable from anywhere with the workspace's credentials.
@@ -209,6 +209,7 @@ def tags(orb_id):
 # Run as root in every spawned orb. Modal sandboxes have no systemd: Amp's image configures Docker for
 # systemd's cgroup driver, which fails without it, and nothing would start dockerd. Agent commands run
 # with sudo's groups, so the socket is opened to everyone, as on vmpal-mini (user has passwordless root).
+# Its amp-orbs paths, from before the project was named morbs, stay: orbs' saved disks hold them.
 PREPARE = r"""
 hostname "$ORB_ID" 2>/dev/null || true
 # Modal's /run is a bare tmpfs: no /run/lock (Amp's Desktop setup locks there), and /etc/hosts doesn't

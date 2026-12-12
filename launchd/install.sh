@@ -1,8 +1,8 @@
 #!/bin/bash
 # Install or update vmpal-mini's launchd agents for this user, from this repo:
-#   com.amcclosky.vmpal-orbs.netproxy          the orbs' network (netproxy/bin/vmpal-netproxy)
-#   com.amcclosky.vmpal-orbs.provider          the vmpal-mini orb provider (provider/run.sh)
-#   com.amcclosky.vmpal-orbs.provider.<name>   each other provider with a token (provider/providers.sh)
+#   com.amcclosky.morbs.netproxy          the orbs' network (netproxy/bin/morbs-netproxy)
+#   com.amcclosky.morbs.provider          the vmpal-mini orb provider (provider/run.sh)
+#   com.amcclosky.morbs.provider.<name>   each other provider with a token (provider/providers.sh)
 #
 #   launchd/install.sh [netproxy|provider|provider:<name>]...
 #     netproxy, provider (every provider with a token), provider:<name> (that one); default: all
@@ -14,8 +14,8 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 AGENTS="$HOME/Library/LaunchAgents"
 domain="gui/$(id -u)"
-mkdir -p "$AGENTS" "$HOME/Library/Logs/vmpal-orbs" "$HOME/.local/state/vmpal-orbs"
-chmod 700 "$HOME/.local/state/vmpal-orbs"
+mkdir -p "$AGENTS" "$HOME/Library/Logs/morbs" "$HOME/.local/state/morbs"
+chmod 700 "$HOME/.local/state/morbs"
 
 . "$REPO/provider/providers.sh"
 
@@ -28,8 +28,8 @@ install_one() {
   local kind=$1 name=${2:-} label tmp dest
   tmp=$(mktemp)
   if [ "$kind" = netproxy ]; then
-    [ -x "$REPO/netproxy/bin/vmpal-netproxy" ] || "$REPO/netproxy/build.sh"
-    label=com.amcclosky.vmpal-orbs.netproxy
+    [ -x "$REPO/netproxy/bin/morbs-netproxy" ] || "$REPO/netproxy/build.sh"
+    label=com.amcclosky.morbs.netproxy
     sed -e "s#@REPO@#$REPO#g" -e "s#@HOME@#$HOME#g" "$REPO/launchd/netproxy.plist" >"$tmp"
   else
     valid_provider_name "$name" || { rm -f "$tmp"; echo "odd provider name: $name" >&2; return 1; }

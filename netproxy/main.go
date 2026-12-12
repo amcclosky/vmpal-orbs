@@ -1,4 +1,4 @@
-// vmpal-netproxy is the only network of vmpal-mini's orbs.
+// morbs-netproxy is the only network of vmpal-mini's orbs.
 //
 // An orb VM has VMPal's network off. Inside it, gvforwarder (gvisor-tap-vsock) turns the tap0
 // device into Ethernet frames on vsock port 1024, and VMPal relays that port to this program's
@@ -9,7 +9,7 @@
 // (filter.go). Orbs can't reach this Mac, the LAN, Tailscale or each other. DNS to the gateway
 // goes to a public resolver, never to this Mac's own, which would answer tailnet and LAN names.
 //
-//	vmpal-netproxy -socket ~/.local/state/vmpal-orbs/net.sock [-dns 8.8.8.8:53] [-log-allowed]
+//	morbs-netproxy -socket ~/.local/state/morbs/net.sock [-dns 8.8.8.8:53] [-log-allowed]
 //	               [-max-flows 512] [-max-flows-total 2048]
 package main
 

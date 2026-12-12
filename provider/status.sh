@@ -19,8 +19,8 @@ VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Conten
 MAX_ORB_CPUS=${MAX_ORB_CPUS:-12}
 MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
 MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-20}
-LOG_DIR=${VMPAL_ORBS_LOGS:-"$HOME/Library/Logs/vmpal-orbs"}
-NETPROXY_SOCKET=${NETPROXY_SOCKET:-"$HOME/.local/state/vmpal-orbs/net.sock"}
+LOG_DIR=${MORBS_LOGS:-"$HOME/Library/Logs/morbs"}
+NETPROXY_SOCKET=${NETPROXY_SOCKET:-"$HOME/.local/state/morbs/net.sock"}
 KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-25}
 ERROR_LINES=${ERROR_LINES:-5}
 . "$repo/provider/providers.sh"
@@ -42,7 +42,7 @@ netproxy_pid=
 [ -n "$providers" ] || bad "no provider token in $PROVIDERS_CONF (provider-token or providers/<name>.token)"
 for agent in $providers netproxy; do
   if [ "$agent" = netproxy ]; then
-    label=com.amcclosky.vmpal-orbs.netproxy; install=netproxy
+    label=com.amcclosky.morbs.netproxy; install=netproxy
   else
     label=$(provider_label "$agent"); install=provider:$agent
   fi

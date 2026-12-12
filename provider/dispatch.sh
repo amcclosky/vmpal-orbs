@@ -1,7 +1,7 @@
 #!/bin/bash
 # Amp self-hosted orb provider dispatch program for VMPal full VMs (macOS host, Apple silicon).
 #
-#   AMP_ORB_PROVIDER_TOKEN=$(cat ~/.config/vmpal-orbs/provider-token) \
+#   AMP_ORB_PROVIDER_TOKEN=$(cat ~/.config/morbs/provider-token) \
 #     amp orb provider <repo>/provider/dispatch.sh    (launchd/install.sh runs it via provider/run.sh)
 #
 # Contract (https://ampcode.com/docs/orbs/self-hosted): one run per job, job in env vars:
@@ -29,7 +29,7 @@ set -euo pipefail
 
 VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"}
 HERE=$(cd "$(dirname "$0")" && pwd)
-CONF_DIR=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
+CONF_DIR=${MORBS_CONF:-"$HOME/.config/morbs"}
 LOCK_DIR="$CONF_DIR/locks"
 # This provider's pool of project snapshots: run.sh sets one prefix per provider (providers.sh), and
 # verify-lifecycle.sh its own. Jobs use and prune only snapshots with their prefix.
@@ -47,11 +47,11 @@ MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
 MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-20}
 # Every provider's log (provider.log, provider.<name>.log) and netproxy.log (launchd/*.plist) are
 # kept under this size, plus one older copy.
-LOG_DIR=${VMPAL_ORBS_LOGS:-"$HOME/Library/Logs/vmpal-orbs"}
+LOG_DIR=${MORBS_LOGS:-"$HOME/Library/Logs/morbs"}
 LOG_MAX_MB=${LOG_MAX_MB:-10}
 mkdir -p "$LOCK_DIR"
 
-log() { printf '[vmpal-orbs %s %s] %s\n' "${ORB_OPERATION:-?}" "${ORB_ID:-?}" "$*" >&2; }
+log() { printf '[morbs %s %s] %s\n' "${ORB_OPERATION:-?}" "${ORB_ID:-?}" "$*" >&2; }
 fail() { log "error: $*"; exit 1; }
 vmpal() { "$VMPAL" --cli "$@" 9>&-; }  # fd 9 is the snapshots lock (lock_snapshots); VMs don't hold it
 
@@ -142,7 +142,7 @@ start_orb() {  # <vm> <cpus> <memory GB>
   /usr/bin/lockf -k -t 240 "$LOCK_DIR/.capacity.lock" /bin/bash -c 'set -euo pipefail; start_within_capacity "$@"' _ "$@"
 }
 
-# Whether a VM is on vmpal-netproxy: VMPal's network off and vsock port 1024 forwarded to the Mac.
+# Whether a VM is on morbs-netproxy: VMPal's network off and vsock port 1024 forwarded to the Mac.
 # VMs from a golden built before netproxy (docs/network.md) are on VMPal's NAT instead.
 on_netproxy() {
   vmpal info "$1" --json | /usr/bin/python3 -c '
@@ -224,10 +224,10 @@ ensure_network() {  # <vm> [restart]
     has_addr() { for i in $(seq 40); do ip -4 -o addr show tap0 2>/dev/null | grep -q " inet " && return 0; sleep 0.25; done; return 1; }
     if [ "$1" != restart ] && has_addr; then exit 0; fi
     systemctl restart gvforwarder.service && has_addr' _ "${2:-}" >/dev/null 2>&1 && return 0
-  if ! launchctl print "gui/$(id -u)/com.amcclosky.vmpal-orbs.netproxy" 2>/dev/null | grep -q 'state = running'; then
-    fail "the orb has no network: vmpal-netproxy isn't running. Start it: launchctl kickstart gui/$(id -u)/com.amcclosky.vmpal-orbs.netproxy (log: ~/Library/Logs/vmpal-orbs/netproxy.log)."
+  if ! launchctl print "gui/$(id -u)/com.amcclosky.morbs.netproxy" 2>/dev/null | grep -q 'state = running'; then
+    fail "the orb has no network: morbs-netproxy isn't running. Start it: launchctl kickstart gui/$(id -u)/com.amcclosky.morbs.netproxy (log: ~/Library/Logs/morbs/netproxy.log)."
   fi
-  fail "the orb got no network address from vmpal-netproxy, even after restarting gvforwarder. Look in the orb (journalctl -u gvforwarder -u systemd-networkd) and in ~/Library/Logs/vmpal-orbs/netproxy.log; Amp retries the spawn."
+  fail "the orb got no network address from morbs-netproxy, even after restarting gvforwarder. Look in the orb (journalctl -u gvforwarder -u systemd-networkd) and in ~/Library/Logs/morbs/netproxy.log; Amp retries the spawn."
 }
 
 # Write the bootstrap credentials into the orb and (re)start the image's bootstrap unit.
@@ -431,8 +431,8 @@ do_delete() {
 case "$ORB_ID" in *[!A-Za-z0-9._-]*) log "refusing odd ORB_ID"; exit 2 ;; esac
 
 # One job per orb at a time (Amp can retry while a slow job runs): re-run under lockf.
-if [ -z "${VMPAL_ORBS_LOCKED:-}" ]; then
-  exec /usr/bin/lockf -k -t 600 "$LOCK_DIR/$ORB_ID.lock" /usr/bin/env VMPAL_ORBS_LOCKED=1 "$0" "$@"
+if [ -z "${MORBS_LOCKED:-}" ]; then
+  exec /usr/bin/lockf -k -t 600 "$LOCK_DIR/$ORB_ID.lock" /usr/bin/env MORBS_LOCKED=1 "$0" "$@"
 fi
 
 started=$(date +%s)

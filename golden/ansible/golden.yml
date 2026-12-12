@@ -487,7 +487,7 @@
             mode: "0755"
 
     # ---------------------------------------------------------------- net: the orb's network
-    - name: Network over vsock to vmpal-netproxy (docs/network.md)
+    - name: Network over vsock to morbs-netproxy (docs/network.md)
       tags: [net]
       block:
         # build.sh switches VMPal's network card off at the end and adds the vsock forward, so the

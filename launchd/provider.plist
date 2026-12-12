@@ -19,8 +19,8 @@
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<key>StandardOutPath</key>
-	<string>@HOME@/Library/Logs/vmpal-orbs/@LOG@</string>
+	<string>@HOME@/Library/Logs/morbs/@LOG@</string>
 	<key>StandardErrorPath</key>
-	<string>@HOME@/Library/Logs/vmpal-orbs/@LOG@</string>
+	<string>@HOME@/Library/Logs/morbs/@LOG@</string>
 </dict>
 </plist>

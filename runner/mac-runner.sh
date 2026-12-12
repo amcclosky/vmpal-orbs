@@ -24,7 +24,7 @@ MEMORY_GB=${MAC_RUNNER_MEMORY_GB:-8}
 # The same limits as provider/dispatch.sh: what every running VM on this Mac together may use.
 MAX_ORB_CPUS=${MAX_ORB_CPUS:-12}
 MAX_ORB_MEMORY_GB=${MAX_ORB_MEMORY_GB:-24}
-LABEL=com.vmpal-orbs.amp-runner
+LABEL=com.morbs.amp-runner
 
 cmd=${1:-}
 vm=${2:-vmpal-mac-runner}
@@ -156,7 +156,7 @@ case $cmd in
     fi
     # The iOS runtime comes from this Mac too, as Xcode does: no Apple ID in the VM.
     if ! guest -- /bin/sh -c 'xcrun simctl list runtimes 2>/dev/null' | grep -q '^iOS '; then
-      cache=${XCODE_CACHE:-$HOME/Library/Caches/vmpal-orbs/xcode}/$want
+      cache=${XCODE_CACHE:-$HOME/Library/Caches/morbs/xcode}/$want
       bundle=$(ls -d "$cache"/*.exportedBundle 2>/dev/null | head -1 || true)
       if [ -z "$bundle" ]; then
         log "downloading the iOS Simulator runtime for Xcode $want into $cache (about 8 GB; this Mac gets it too)"

@@ -1,4 +1,4 @@
-# Secrets and credentials (the provider token lives in ~/.config/vmpal-orbs, outside this repo)
+# Secrets and credentials (the provider token lives in ~/.config/morbs, outside this repo)
 *token*
 !*token*.md
 *.pem
@@ -27,5 +27,5 @@ __pycache__/
 .DS_Store
 .amp/in/
 
-# Build output of netproxy/build.sh (vmpal-netproxy for this Mac, gvforwarder for the guest)
+# Build output of netproxy/build.sh (morbs-netproxy for this Mac, gvforwarder for the guest)
 netproxy/bin/

@@ -6,7 +6,7 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.vmpal-orbs.amp-runner</string>
+	<string>com.morbs.amp-runner</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>@HOME@/.local/bin/amp</string>

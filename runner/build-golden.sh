@@ -21,7 +21,7 @@ set -euo pipefail
 VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"}
 HERE=$(cd "$(dirname "$0")" && pwd)
 CATALOG=https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml
-IPSW_DIR=${IPSW_DIR:-"$HOME/Library/Caches/vmpal-orbs/ipsw"}
+IPSW_DIR=${IPSW_DIR:-"$HOME/Library/Caches/morbs/ipsw"}
 
 vm=${1:?usage: runner/build-golden.sh <name>}
 log() { printf '[build-golden %s] %s\n' "$vm" "$*" >&2; }

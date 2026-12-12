@@ -1,7 +1,7 @@
-# The orb's only network: tap0's Ethernet frames over vsock port 1024 to vmpal-netproxy on the Mac
+# The orb's only network: tap0's Ethernet frames over vsock port 1024 to morbs-netproxy on the Mac
 # (VMPal's network card is off; the VM's --vsock-forward 1024:<socket>:to-mac relays the port).
 [Unit]
-Description=Network over vsock to vmpal-netproxy
+Description=Network over vsock to morbs-netproxy
 Before=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0

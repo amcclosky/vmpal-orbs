@@ -3,8 +3,8 @@
 
   MODAL_ENVIRONMENT=dev-sandbox python modal/verify.py [case...]    cases: see CASES; none runs them all
 
-Runs dispatch.py as amp orb provider would, as provider "verify" (app amp-orbs-verify, Volume
-amp-orbs-verify-state), with a fake token and `sleep infinity` as the bootstrap, since a fake token
+Runs dispatch.py as amp orb provider would, as provider "verify" (app morbs-verify, Volume
+morbs-verify-state), with a fake token and `sleep infinity` as the bootstrap, since a fake token
 can't connect to Amp. Checks each job's exit status, its log, the record, and the orb itself: a marker
 process for memory, a marker file for disk. Cases run in order and build on each other. At the end it
 terminates every sandbox in the app, deletes every image the records name, and deletes the Volume.
@@ -29,7 +29,7 @@ import dispatch  # noqa: E402
 DISPATCH = Path(__file__).resolve().parent / "dispatch.py"
 ORB, ORB2, ORB3, ORB4 = "amp-verify-orb", "amp-verify-orb2", "amp-verify-orb3", "amp-verify-orb4"
 SNAP, SNAP2, SNAP3 = "verify-snap", "verify-snap2", "verify-snap3"
-LOCKS = tempfile.mkdtemp(prefix="amp-orbs-verify-")
+LOCKS = tempfile.mkdtemp(prefix="morbs-verify-")
 out, rc = "", 0
 failed = []
 
@@ -386,7 +386,7 @@ def cleanup():
             pass
     for i in filter(None, images):
         dispatch.delete_image(i)
-    modal.Volume.objects.delete("amp-orbs-verify-state", allow_missing=True)
+    modal.Volume.objects.delete("morbs-verify-state", allow_missing=True)
 
 
 if __name__ == "__main__":

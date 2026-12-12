@@ -3,8 +3,8 @@
   ORBS_PROVIDER=<name> modal deploy -e <environment> modal/app.py    deploy, or redeploy
   ORBS_PROVIDER=<name> python modal/app.py status|restart             (Modal credentials on this machine)
 
-The app amp-orbs-<name> holds:
-  provider   runs `amp orb provider modal/dispatch.py` with the token from Secret amp-orbs-<name>-token
+The app morbs-<name> holds:
+  provider   runs `amp orb provider modal/dispatch.py` with the token from Secret morbs-<name>-token
              (key AMP_ORB_PROVIDER_TOKEN), one container at most, for up to 24 hours, Modal's limit.
              Every 15 minutes it runs dispatch.py's maintain pass, under the same per-orb locks as its jobs.
              It is preemptible, at a third of the non-preemptible price: Modal restarts a preempted call,
@@ -30,11 +30,11 @@ if not re.fullmatch(r"[a-z0-9-]{1,40}", NAME):
     sys.exit("modal/app.py: set ORBS_PROVIDER to the provider's name (lowercase letters, digits, -), such as almostprod")
 
 HERE = Path(__file__).resolve().parent
-DISPATCH = "/opt/amp-orbs/dispatch.py"
+DISPATCH = "/opt/morbs/dispatch.py"
 RUN_FOR = 23 * 3600 + 50 * 60  # then exit cleanly, so Amp sees the provider stop; keepalive starts the next
 MAINTAIN_EVERY = 15 * 60
 
-app = modal.App(f"amp-orbs-{NAME}")
+app = modal.App(f"morbs-{NAME}")
 image = (
     modal.Image.debian_slim(python_version="3.13")
     .apt_install("curl", "ca-certificates", "tini")  # dispatch.py copies /usr/bin/tini-static into orbs
@@ -42,12 +42,12 @@ image = (
     # amp orb provider keeps amp up to date itself.
     .run_commands("curl -fsSL https://ampcode.com/install.sh | bash")
     .env({"PATH": "/root/.amp/bin:/root/.local/bin:/usr/local/bin:/usr/bin:/bin"})
-    .add_local_dir(HERE, "/opt/amp-orbs", ignore=["__pycache__"])
+    .add_local_dir(HERE, "/opt/morbs", ignore=["__pycache__"])
 )
-state = modal.Dict.from_name(f"amp-orbs-{NAME}-provider", create_if_missing=True)
+state = modal.Dict.from_name(f"morbs-{NAME}-provider", create_if_missing=True)
 
 
-@app.function(image=image, env={"ORBS_PROVIDER": NAME}, secrets=[modal.Secret.from_name(f"amp-orbs-{NAME}-token")],
+@app.function(image=image, env={"ORBS_PROVIDER": NAME}, secrets=[modal.Secret.from_name(f"morbs-{NAME}-token")],
               max_containers=1, timeout=24 * 3600, cpu=0.125, memory=512)
 def provider():
     proc = subprocess.Popen(["amp", "orb", "provider", DISPATCH])
@@ -99,8 +99,8 @@ if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "status"
     call = current_call()
     if command == "status":
-        print(f"amp-orbs-{NAME}: provider call {call.object_id} running or queued" if call else
-              f"amp-orbs-{NAME}: no provider call running; keepalive starts one within 5 minutes once deployed")
+        print(f"morbs-{NAME}: provider call {call.object_id} running or queued" if call else
+              f"morbs-{NAME}: no provider call running; keepalive starts one within 5 minutes once deployed")
     elif command == "restart":
         if call:
             call.cancel(terminate_containers=True)  # the next call then runs the latest deploy

@@ -1,4 +1,4 @@
-module vmpal-orbs/netproxy
+module morbs/netproxy
 
 go 1.27.5
 

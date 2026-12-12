@@ -7,7 +7,7 @@
 # Each provider keeps its own pool of project snapshots (provider_snap_prefix), so one account's
 # snapshots never evict or serve another's.
 
-PROVIDERS_CONF=${VMPAL_ORBS_CONF:-"$HOME/.config/vmpal-orbs"}
+PROVIDERS_CONF=${MORBS_CONF:-"$HOME/.config/morbs"}
 
 # Names of the providers with a token on this Mac, vmpal-mini first.
 provider_names() {
@@ -23,9 +23,9 @@ provider_token_file() {
   if [ "$1" = vmpal-mini ]; then echo "$PROVIDERS_CONF/provider-token"; else echo "$PROVIDERS_CONF/providers/$1.token"; fi
 }
 provider_label() {
-  if [ "$1" = vmpal-mini ]; then echo com.amcclosky.vmpal-orbs.provider; else echo "com.amcclosky.vmpal-orbs.provider.$1"; fi
+  if [ "$1" = vmpal-mini ]; then echo com.amcclosky.morbs.provider; else echo "com.amcclosky.morbs.provider.$1"; fi
 }
-provider_log() {  # file name, in ~/Library/Logs/vmpal-orbs
+provider_log() {  # file name, in ~/Library/Logs/morbs
   if [ "$1" = vmpal-mini ]; then echo provider.log; else echo "provider.$1.log"; fi
 }
 # Its project snapshots' VM name prefix, which dispatch.sh reads as SNAP_PREFIX. "orb-snap." never

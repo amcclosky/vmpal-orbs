@@ -1,6 +1,6 @@
 //go:build darwin
 
-// macfwd is a research prototype of gvforwarder for macOS guests: the guest's end of vmpal-netproxy.
+// macfwd is a research prototype of gvforwarder for macOS guests: the guest's end of morbs-netproxy.
 //
 // macOS has no tap device, so the guest gets a fake Ethernet pair instead (feth, root only):
 //
@@ -10,7 +10,7 @@
 //
 // The system's stack uses feth0. macfwd reads and writes feth1's frames through BPF and carries
 // them over vsock to port 1024 on the host (CID 2) in gvforwarder's framing: an HTTP POST to
-// /connect, then each frame as a 2-byte little-endian length and the frame. vmpal-netproxy sees the
+// /connect, then each frame as a 2-byte little-endian length and the frame. morbs-netproxy sees the
 // same Ethernet, ARP and DHCP as from a Linux orb, so it needs no change.
 //
 //	macfwd [-iface feth1] [-port 1024]
@@ -32,7 +32,7 @@ import (
 
 var (
 	iface = flag.String("iface", "feth1", "the host side of the feth pair")
-	port  = flag.Uint("port", 1024, "vsock port on the host that VMPal forwards to vmpal-netproxy")
+	port  = flag.Uint("port", 1024, "vsock port on the host that VMPal forwards to morbs-netproxy")
 )
 
 const maxFrame = 1500 + 14 + 4

@@ -4,12 +4,12 @@
 #   sudo runner/pf/install.sh            install, or update after a change, and start it
 #   sudo runner/pf/install.sh --remove   stop it and empty its pf anchor (pf itself stays on)
 #
-# The daemon runs a root-owned copy in /usr/local/libexec/vmpal-orbs, never this checkout's file.
+# The daemon runs a root-owned copy in /usr/local/libexec/morbs, never this checkout's file.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "install.sh: run it with sudo" >&2; exit 1; }
 HERE=$(cd "$(dirname "$0")" && pwd)
-LABEL=com.amcclosky.vmpal-orbs.mac-runner-pf
-BIN=/usr/local/libexec/vmpal-orbs/mac-runner-pf.sh
+LABEL=com.amcclosky.morbs.mac-runner-pf
+BIN=/usr/local/libexec/morbs/mac-runner-pf.sh
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 
 launchctl bootout "system/$LABEL" 2>/dev/null || true
@@ -19,7 +19,7 @@ if [ "${1:-}" = --remove ]; then
   echo "removed: VMs on VMPal's shared network reach this Mac and its LAN again"
   exit 0
 fi
-install -d -o root -g wheel -m 755 /usr/local/libexec/vmpal-orbs
+install -d -o root -g wheel -m 755 /usr/local/libexec/morbs
 install -o root -g wheel -m 755 "$HERE/mac-runner-pf.sh" "$BIN"
 install -o root -g wheel -m 644 "$HERE/$LABEL.plist" "$PLIST"
 launchctl bootstrap system "$PLIST"

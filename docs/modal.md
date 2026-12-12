@@ -6,12 +6,12 @@
 
 | Piece | Runs on | What it does |
 |---|---|---|
-| `modal/app.py` | Modal, app `amp-orbs-<name>` | `provider`: runs `amp orb provider modal/dispatch.py` in one container for up to 24 hours, plus a maintenance pass every 15 minutes. `keepalive`: a cron every 5 minutes that starts `provider` when no call of it is running |
+| `modal/app.py` | Modal, app `morbs-<name>` | `provider`: runs `amp orb provider modal/dispatch.py` in one container for up to 24 hours, plus a maintenance pass every 15 minutes. `keepalive`: a cron every 5 minutes that starts `provider` when no call of it is running |
 | `modal/dispatch.py` | The provider's container, once per job | Spawns, pauses, and deletes orb sandboxes ([below](#amps-jobs-as-modal-calls)) |
 | `modal/orb-types` | Data | Amp's orb sizes mapped to Modal CPU cores and memory |
 | `modal/verify.py` | Any machine with Modal credentials | Verifies the lifecycle and failure paths on a throwaway app of its own |
 
-Per provider, in its Modal environment: the app `amp-orbs-<name>`, the Secret `amp-orbs-<name>-token` (key `AMP_ORB_PROVIDER_TOKEN`), the Volume `amp-orbs-<name>-state` (one JSON record per orb and per project snapshot, plus `base.json`), and the Dict `amp-orbs-<name>-provider` (the running provider call).
+Per provider, in its Modal environment: the app `morbs-<name>`, the Secret `morbs-<name>-token` (key `AMP_ORB_PROVIDER_TOKEN`), the Volume `morbs-<name>-state` (one JSON record per orb and per project snapshot, plus `base.json`), and the Dict `morbs-<name>-provider` (the running provider call).
 
 **Give each provider its own Modal environment.** Two providers that pin the same Amp image in one environment can end up sharing one Modal image, which either provider could later delete.
 
@@ -54,7 +54,7 @@ A replaced base image is deleted 8 days later, once no memory snapshot can still
 
 **A memory snapshot needs the image its sandbox booted from.** Deleting that image makes restoring the snapshot exit immediately, though files of newer images made from it survive. Each record retains its orb's boot image as long as its memory chain needs it. An orb created from a project snapshot boots from the pool's image; if the pool prunes it while the orb's chain still needs it, the orb falls back to booting its disk.
 
-`modal/verify.py` verifies all of this on its own app (`amp-orbs-verify`, cleaned up at the end) in about 6 minutes for a few cents. Run it in a dedicated test environment (separate from any live provider's environment) after changing `modal/dispatch.py`:
+`modal/verify.py` verifies all of this on its own app (`morbs-verify`, cleaned up at the end) in about 6 minutes for a few cents. Run it in a dedicated test environment (separate from any live provider's environment) after changing `modal/dispatch.py`:
 
 ```sh
 MODAL_ENVIRONMENT=<verify-env> python modal/verify.py [case...]
@@ -78,9 +78,9 @@ Requires Modal credentials on the deploying machine (`modal token new`) and Pyth
 
 1. Create a dedicated Modal environment for this provider if you don't already have one: `modal environment create <env>`.
 2. Create the provider in Amp: open personal **Settings → Orbs → Add Provider**, or (as a workspace admin) **Workspace Settings → Orbs → Add Orb Provider**, name it, and copy the `aop_live_…` token (shown once).
-3. Store the token directly in a Modal Secret without writing it to a file, either in the Modal dashboard's **Secrets** panel (environment `<env>`, name `amp-orbs-<name>-token`, key `AMP_ORB_PROVIDER_TOKEN`) or via CLI:
+3. Store the token directly in a Modal Secret without writing it to a file, either in the Modal dashboard's **Secrets** panel (environment `<env>`, name `morbs-<name>-token`, key `AMP_ORB_PROVIDER_TOKEN`) or via CLI:
    ```sh
-   modal secret create -e <env> amp-orbs-<name>-token AMP_ORB_PROVIDER_TOKEN=...
+   modal secret create -e <env> morbs-<name>-token AMP_ORB_PROVIDER_TOKEN=...
    ```
    Choose `<name>` using lowercase letters, digits, and hyphens (up to 40 characters).
 4. In the provider's **Edit** dialog on ampcode.com, add the orb types `small`, `medium`, `large`, `xxlarge`, and `3xlarge` with `medium` as the default, enable **Idle Orb Cleanup** (7 days, matching Modal's memory snapshot lifetime), and optionally enable **Public Portals** (orbs reach only the public internet, so a public portal exposes only what runs inside the orb).
@@ -96,9 +96,9 @@ Requires Modal credentials on the deploying machine (`modal token new`) and Pyth
 |---|---|
 | Check provider status | `ORBS_PROVIDER=<name> MODAL_ENVIRONMENT=<env> python modal/app.py status` |
 | Restart after a redeploy (redeploying doesn't restart a running call) | `ORBS_PROVIDER=<name> MODAL_ENVIRONMENT=<env> python modal/app.py restart` (`keepalive` starts the new one within 5 minutes) |
-| Logs | Modal dashboard → app `amp-orbs-<name>` → function `provider`. Spawn output also appears in the thread's setup log |
+| Logs | Modal dashboard → app `morbs-<name>` → function `provider`. Spawn output also appears in the thread's setup log |
 | List running orbs | `modal container list -e <env>` doesn't list sandboxes; use the Modal dashboard's **Sandboxes** tab, tagged `orb=<ORB_ID>` |
-| Stop provider | `modal app stop -e <env> amp-orbs-<name>` (running orbs stop with their last saved disk) |
+| Stop provider | `modal app stop -e <env> morbs-<name>` (running orbs stop with their last saved disk) |
 
 ## Costs
 

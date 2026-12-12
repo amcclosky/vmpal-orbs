@@ -14,9 +14,9 @@ sudo -n scutil --set HostName "$id"
 
 # Threads start in ~/code, or in a Git checkout up to two levels beneath it.
 mkdir -p "$HOME/code" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-sed -e "s|@HOME@|$HOME|g" -e "s|@RUNNER_ID@|$id|g" "$here/com.vmpal-orbs.amp-runner.plist" \
-  >"$HOME/Library/LaunchAgents/com.vmpal-orbs.amp-runner.plist"
-plutil -lint -s "$HOME/Library/LaunchAgents/com.vmpal-orbs.amp-runner.plist"
+sed -e "s|@HOME@|$HOME|g" -e "s|@RUNNER_ID@|$id|g" "$here/com.morbs.amp-runner.plist" \
+  >"$HOME/Library/LaunchAgents/com.morbs.amp-runner.plist"
+plutil -lint -s "$HOME/Library/LaunchAgents/com.morbs.amp-runner.plist"
 
 # The network: VMPal's shared NAT, with DHCP on en0.
 for i in $(seq 30); do

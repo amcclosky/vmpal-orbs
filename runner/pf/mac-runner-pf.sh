@@ -1,7 +1,7 @@
 #!/bin/sh
 # The macOS runner VM's firewall (docs/mac-runner.md): VMs on VMPal's shared network reach public
 # internet addresses, and not this Mac, its LAN, Tailscale or cloud metadata. Runs as root, kept
-# alive by launchd (com.amcclosky.vmpal-orbs.mac-runner-pf, runner/pf/install.sh installs it).
+# alive by launchd (com.amcclosky.morbs.mac-runner-pf, runner/pf/install.sh installs it).
 #
 # The rules live in pf anchor com.apple/vmpal-mac-runner, which /etc/pf.conf's `anchor
 # "com.apple/*"` already evaluates, so /etc/pf.conf is unchanged. They apply to the bridge whose

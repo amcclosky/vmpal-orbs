@@ -10,7 +10,7 @@
 #   --no-seal       leave it running and unsealed (for poking at it); otherwise it is sealed and shut down
 #
 # The build downloads over VMPal's network; sealing switches it off and joins the VM's vsock port 1024
-# to vmpal-netproxy's socket ($NETPROXY_SOCKET), the orbs' only network (docs/network.md). Clones keep both.
+# to morbs-netproxy's socket ($NETPROXY_SOCKET), the orbs' only network (docs/network.md). Clones keep both.
 # Fetches upstream/ first when it's missing (fetch-upstream.py), and builds netproxy/bin when needed.
 # Doesn't touch the provider: point it at the new VM only after it passes (docs/golden.md).
 set -euo pipefail
@@ -18,7 +18,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 VMPAL=${VMPAL:-"/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"}
 SYSTEM=${SYSTEM:-"baseOS:VMPal OS 13.8"}
-NETPROXY_SOCKET=${NETPROXY_SOCKET:-"$HOME/.local/state/vmpal-orbs/net.sock"}
+NETPROXY_SOCKET=${NETPROXY_SOCKET:-"$HOME/.local/state/morbs/net.sock"}
 vmpal() { "$VMPAL" --cli "$@"; }
 
 [ $# -ge 1 ] || { sed -n '2,15p' "$0"; exit 2; }
