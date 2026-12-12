@@ -1,14 +1,10 @@
 # Working on morbs
 
-Start with `README.md` and `docs/mac-provider.md`. On a live host Mac, the providers and netproxy run as launchd agents and serve real
-Amp threads, so changes here reach live orbs.
-
-- Never print a provider token (`~/.config/morbs/provider-token`, `providers/*.token`), a Modal secret, or the user's email.
-- Run one `amp orb provider` per token only (launchd's). Restart one with `launchctl kickstart`, never a second copy.
-- Ask before deleting VMs, changing the provider's golden (`DEFAULT_GOLDEN`), changing firewall or
-  account settings, pushing, or publishing.
-- Test a new golden by cloning it as `amp-<thread id without T->` and messaging that thread
-  (`docs/golden.md`). Archive test threads when done; don't delete them.
-- `netproxy/build.sh` runs the filter tests; run it after any change in `netproxy/`.
-- `MODAL_ENVIRONMENT=<verify-env> python modal/verify.py` verifies `modal/dispatch.py` in a separate throwaway Modal environment; give every Modal provider its own environment (`docs/modal.md`).
-- VMPal CLI: `/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine --cli`.
+- Start with the [setup prompts](README.md) and the guide for the component you change. On a provider Mac, launchd runs scripts from this checkout, so edits can affect active threads.
+- Never print or commit provider tokens, Modal secrets or account emails. Keep workspace and machine names out of examples.
+- Ask before deleting VMs, changing `DEFAULT_GOLDEN`, changing firewall or account settings, pushing or publishing.
+- Run only one `amp orb provider` per token. On a Mac, [restart the LaunchAgent](docs/mac-provider.md#operations) with `launchctl kickstart` between jobs.
+- After changes in `netproxy/`, run `netproxy/build.sh` for filter tests and both binaries.
+- After changing `provider/dispatch.sh` or the Linux golden, run `provider/verify-lifecycle.sh` on the host Mac. [Test a candidate golden](docs/golden.md#test-a-candidate) in an orb thread before switching an existing provider. Archive test threads instead of deleting them.
+- Give each [Modal provider](docs/modal.md) its own environment. Test `modal/dispatch.py` with `MODAL_ENVIRONMENT='<verify-env>' python modal/verify.py` in a separate throwaway environment.
+- For the [macOS runner](docs/mac-runner.md), confirm sharing before `create` or `setup`. The guest plist enables `--share` by default.
