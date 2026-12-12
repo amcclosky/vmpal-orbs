@@ -52,19 +52,23 @@ state = modal.Dict.from_name(f"amp-orbs-{NAME}-provider", create_if_missing=True
 def provider():
     proc = subprocess.Popen(["amp", "orb", "provider", DISPATCH])
     end, next_maintain = time.time() + RUN_FOR, time.time() + MAINTAIN_EVERY
-    while proc.poll() is None and time.time() < end:
-        time.sleep(10)
-        if time.time() >= next_maintain:
-            next_maintain = time.time() + MAINTAIN_EVERY
-            env = dict(os.environ, ORB_OPERATION="maintain", ORB_ID="maintain")
-            env.pop("AMP_ORB_PROVIDER_TOKEN", None)  # dispatch.py never needs it
-            subprocess.run([sys.executable, DISPATCH], env=env, timeout=MAINTAIN_EVERY)
-    if proc.poll() is None:
-        proc.send_signal(signal.SIGINT)
-        try:
-            proc.wait(60)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    try:
+        while proc.poll() is None and time.time() < end:
+            time.sleep(10)
+            if time.time() >= next_maintain:
+                next_maintain = time.time() + MAINTAIN_EVERY
+                env = dict(os.environ, ORB_OPERATION="maintain", ORB_ID="maintain")
+                env.pop("AMP_ORB_PROVIDER_TOKEN", None)  # dispatch.py never needs it
+                subprocess.run([sys.executable, DISPATCH], env=env, timeout=MAINTAIN_EVERY)
+    finally:
+        # Also on cancellation: Modal keeps the container, and a left-over provider would hold the token's
+        # connection, so the next call's provider would wait for it forever.
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
     return proc.wait()
 
 
@@ -99,7 +103,7 @@ if __name__ == "__main__":
               f"amp-orbs-{NAME}: no provider call running; keepalive starts one within 5 minutes once deployed")
     elif command == "restart":
         if call:
-            call.cancel()
+            call.cancel(terminate_containers=True)  # the next call then runs the latest deploy
             print(f"cancelled provider call {call.object_id}; keepalive starts a new one within 5 minutes")
         else:
             print("no provider call running; keepalive starts one within 5 minutes once deployed")
