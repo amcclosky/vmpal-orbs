@@ -77,8 +77,9 @@ keeping its sign-in. Restarting it cuts off threads mid-turn: check none is runn
 The Desktop tab needs Screen Recording and Accessibility for **Amp Desktop Helper**, and threads'
 own `screencapture` and `osascript` need them for **amp**. `build-golden.sh` grants all four in the
 golden by clicking System Settings through VMPal, and clones start with them: macOS keeps them in
-the disk's TCC database. Nothing can write that database directly (System Integrity Protection),
-and only an MDM can pre-approve these, so clicking is the only way.
+the disk's TCC database. With System Integrity Protection on, nothing can write that database
+directly, and no profile can grant Screen Recording, so the script clicks. CI images (Tart,
+GitHub's runner images, Anka) turn SIP off and write the rows instead; the golden keeps SIP on.
 
 A grant matches the app's bundle ID (the helper) or path (`~/.amp/bin/amp`) and its signature's
 identifier and Amp's team ID, not the helper's versioned folder, so it holds when `amp` updates
