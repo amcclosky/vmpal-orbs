@@ -74,12 +74,12 @@ def in_orb(cmd, orb=ORB):
     return dispatch.sh(s, cmd, timeout=120)
 
 
-# The last line stands in for the block Amp's orb agent adds to /etc/hosts for its portal hairpin.
+# The last line adds the block Amp's orb agent writes to /etc/hosts for its portal hairpin, in its form.
 MARKERS = ("setsid sleep 4242 </dev/null >/dev/null 2>&1 & echo kept > /home/user/marker; "
-           "grep -q verify-portal /etc/hosts || printf '# amp-orb-portal-hairpin\\n127.77.0.1 verify-portal.example\\n' >>/etc/hosts")
+           "grep -q verify-portal /etc/hosts || printf '# amp-orb-portal-hairpin begin\\n127.77.0.1\\tverify-portal.example\\n# amp-orb-portal-hairpin end\\n' >>/etc/hosts")
 has_process = "pgrep -f '[s]leep 4242' >/dev/null"  # [s]: not this shell's own command line
 has_file = "test \"$(cat /home/user/marker)\" = kept"
-has_hairpin = "[ $(grep -c '^127.77.0.1 verify-portal.example$' /etc/hosts) = 1 ]"
+has_hairpin = "[ $(grep -c -e '^127.77.0.1.verify-portal.example$' -e '^# amp-orb-portal-hairpin end$' /etc/hosts) = 2 ]"
 
 
 def case_fresh_spawn():
