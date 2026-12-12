@@ -106,6 +106,8 @@ orbs on Hobby, Individual and Teams plans.
 - **Tested with a real thread on AlmostProd**: the bootstrap's connection, Docker, portals, the Desktop,
   and a pause and memory resume in which processes, a running service and its portal survived. Not yet:
   Terminal, a project snapshot from a real `.agents/setup`, and the 23-hour move outside the verifier.
+- **PID 1 is Modal's `runch-agent`, which doesn't reap orphans.** dockerd and the bootstrap start under a
+  small Python subreaper that reaps theirs; processes started outside them still leave zombies.
 - **Modal rewrites `/etc/hosts`** on every memory restore and disk boot. Each disk save keeps a copy in
   `/var/lib/amp-orbs/hosts`, and spawn adds back its missing lines, such as Amp's portal hairpin.
 - **No access to private networks**: orbs reach public addresses only, and Modal drops private and

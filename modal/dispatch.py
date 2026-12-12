@@ -214,9 +214,28 @@ grep -q "[[:space:]]$ORB_ID\$" /etc/hosts 2>/dev/null || echo "127.0.1.1 $ORB_ID
 if [ -f /etc/docker/daemon.json ] && grep -q systemd /etc/docker/daemon.json; then
   printf '{\n\t"exec-opts": ["native.cgroupdriver=cgroupfs"]\n}\n' >/etc/docker/daemon.json
 fi
+# PID 1 is Modal's runch-agent, which doesn't reap orphans: Chrome alone leaves dozens of zombies a day.
+# So dockerd and the bootstrap start under this subreaper, which adopts their orphans and reaps them.
+install -d /usr/local/lib/amp-orbs
+cat >/usr/local/lib/amp-orbs/reaper.py <<'REAPER'
+import ctypes, os, signal, sys
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+child = os.fork()
+if child == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2):
+    signal.signal(s, lambda n, _: os.kill(child, n))
+while True:
+    pid, status = os.wait()
+    if pid == child:
+        sys.exit(os.waitstatus_to_exitcode(status) % 256)
+REAPER
+reaper=$(command -v python3 >/dev/null && echo /usr/local/lib/amp-orbs/reaper.py || true)
 if command -v dockerd >/dev/null && ! pgrep -x dockerd >/dev/null; then
-  setsid sh -c 'dockerd >>/var/log/dockerd.log 2>&1 &
-    for i in $(seq 60); do [ -S /var/run/docker.sock ] && chmod 666 /var/run/docker.sock && exit; sleep 1; done' \
+  # The launcher waits on dockerd rather than exit, since an exiting orphan stays a zombie under PID 1.
+  setsid ${reaper:+python3 "$reaper"} sh -c 'dockerd >>/var/log/dockerd.log 2>&1 &
+    for i in $(seq 60); do [ -S /var/run/docker.sock ] && chmod 666 /var/run/docker.sock && break; sleep 1; done
+    wait' \
     </dev/null >/dev/null 2>&1 &
 fi
 true
@@ -230,7 +249,8 @@ set -e
 f=/home/user/.amp-bootstrap.log
 [ -f "$f" ] || install -m 600 -o user -g user /dev/null "$f"
 cd /home/user
-setsid setpriv --reuid=user --regid=user --init-groups -- \
+reaper=$(command -v python3 >/dev/null && echo /usr/local/lib/amp-orbs/reaper.py || true)  # see PREPARE
+setsid ${reaper:+python3 "$reaper"} setpriv --reuid=user --regid=user --init-groups -- \
   env HOME=/home/user USER=user LOGNAME=user SHELL=/bin/bash bash -lc "exec $ORBS_BOOTSTRAP" \
   </dev/null >>"$f" 2>&1 &
 echo "$!"

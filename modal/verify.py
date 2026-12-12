@@ -37,7 +37,7 @@ def run(op, orb=ORB, **env):
     """Runs one job; sets out (its log) and rc."""
     global out, rc
     e = dict(os.environ, ORB_OPERATION=op, ORB_ID=orb, ORB_TOKEN="verify-fake-token", ORB_TYPE="small",
-             ORBS_BOOTSTRAP="sleep infinity", ORBS_LOCKS=LOCKS)
+             ORBS_BOOTSTRAP="sh -c '(sleep 1 &); exec sleep infinity'", ORBS_LOCKS=LOCKS)
     e.update({k: str(v) for k, v in env.items()})
     e = {k: v for k, v in e.items() if v != "UNSET"}
     p = subprocess.run([sys.executable, "-I", str(DISPATCH)], env=e, capture_output=True, text=True, timeout=600)
@@ -94,6 +94,9 @@ def case_fresh_spawn():
     code, text = in_orb("for i in $(seq 30); do [ -w /var/run/docker.sock ] && break; sleep 1; done; "
                         "setpriv --reuid=user --regid=user --init-groups -- docker run --rm hello-world 2>&1 | grep -m1 Hello")
     check(f"user runs Docker containers ({text[-120:]})", code == 0)
+    zombies = in_orb("for f in $(grep -l '^State:.Z' /proc/[0-9]*/status); do "
+                     "awk '/^(Name|PPid)/{printf \"%s \", $2}' $f; done")[1]
+    check(f"no zombie processes, though the bootstrap and Docker leave orphans ({zombies or 'none'})", not zombies)
     in_orb(MARKERS)
 
 
